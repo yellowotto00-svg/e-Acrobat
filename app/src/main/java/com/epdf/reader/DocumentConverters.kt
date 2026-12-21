@@ -263,7 +263,7 @@ object DocumentConverters {
                 val slide = PptxCanvasEngine.loadSlide(zf, sNum, sw, sh)
                 val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, idx + 1).create())
                 val canvas = page.canvas
-                canvas.drawColor(slide.backgroundColor)
+                canvas.drawColor(android.graphics.Color.argb((slide.backgroundColor.alpha * 255).toInt(), (slide.backgroundColor.red * 255).toInt(), (slide.backgroundColor.green * 255).toInt(), (slide.backgroundColor.blue * 255).toInt()))
                 slide.backgroundBitmap?.let { bmp ->
                     canvas.drawBitmap(bmp, null, Rect(0, 0, pageW, pageH), null)
                 }
@@ -286,7 +286,7 @@ object DocumentConverters {
                                 cursorY += 10f
                                 continue
                             }
-                            paint.color = firstRun.color
+                            paint.color = android.graphics.Color.argb((firstRun.color.alpha * 255).toInt(), (firstRun.color.red * 255).toInt(), (firstRun.color.green * 255).toInt(), (firstRun.color.blue * 255).toInt())
                             paint.textSize = (firstRun.fontSizePt * (pageW / slide.slideWidthPt)).coerceIn(10f, 64f)
                             paint.isFakeBoldText = firstRun.bold
                             val layout = StaticLayout.Builder.obtain(lineStr, 0, lineStr.length, paint, boxW).build()
