@@ -11,8 +11,8 @@ android {
         applicationId = "com.epdf.reader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 13
-        versionName = "13.0.0"
+        versionCode = 14
+        versionName = "14.0.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -43,6 +43,10 @@ android {
         resources {
             excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES")
         }
+        jniLibs {
+            useLegacyPackaging = false
+            pickFirsts += listOf("**/*.so")
+        }
     }
 }
 
@@ -56,5 +60,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("com.github.mhiew:android-pdf-viewer:3.2.0-beta.3")
     implementation("net.sourceforge.jexcelapi:jxl:2.6.12") { exclude(group = "log4j", module = "log4j") }
 }
