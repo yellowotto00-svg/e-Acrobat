@@ -1184,7 +1184,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
             }
         }
         }
-    }
+    
 
     if (showJumpDialog && pageCount > 0) {
         var input by remember { mutableStateOf(currentPage.toString()) }
@@ -1674,7 +1674,7 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    var workbook by remember { mutableStateOf<ExcelWorkbook?>(null) }
+    var workbook by remember { mutableStateOf<ExcelWorkbookData?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var selectedSheet by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
