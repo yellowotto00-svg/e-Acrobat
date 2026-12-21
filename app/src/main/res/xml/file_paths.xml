@@ -2,4 +2,5 @@
 <paths>
     <files-path name="local_docs" path="docs/" />
     <cache-path name="cached_docs" path="." />
+    <files-path name="converted_files" path="." />
 </paths>
