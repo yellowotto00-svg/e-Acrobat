@@ -6,7 +6,7 @@ import android.util.Xml
 import androidx.compose.ui.graphics.Color
 import org.xmlpull.v1.XmlPullParser
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
+import java.util.zip.ZipFile; import android.util.Base64; import java.io.ByteArrayOutputStream; import java.io.File
 
 data class SlideRun(
     val text: String,
@@ -39,7 +39,7 @@ data class SlideElement(
     val flipV: Boolean = false,
     val hasArrowEnd: Boolean = false,
     val zOrder: Int = 0,
-    val verticalCenter: Boolean = false
+    val verticalCenter: Boolean = false, val rotDeg: Float = 0f, val prstGeom: String = ""
 )
 
 data class PositionedSlide(
@@ -500,7 +500,7 @@ object PptxCanvasEngine {
                 var shapeKind = "rect"
                 var picRId: String? = null
 
-                var curFontScale = 1f; var curRunFont = ""
+                var shapeRotDeg = 0f; var shapePrstGeom = ""; var srcL = 0; var srcT = 0; var srcR = 0; var srcB = 0; var curFontScale = 1f; var curRunFont = ""
                 var shapeDefSize: Float? = null
                 var shapeDefBold: Boolean? = null
                 var shapeDefItalic: Boolean? = null
@@ -568,7 +568,7 @@ object PptxCanvasEngine {
                     inSpPr = false; inXfrm = false; hasExplicitFill = false; inLn = false; inSolidFill = false; inNoFill = false
                     inStyle = false; inFillRef = false; inLnRef = false
                     styleFillRefIdx = "0"; styleLnRefIdx = "0"
-                    inTxBody = false; inBodyPr = false; inLstStyle = false; inPPr = false
+                    inTxBody = false; inBodyPr = false; inLstStyle = false; inPPr = false; shapeRotDeg = 0f; shapePrstGeom = ""; srcL = 0; srcT = 0; srcR = 0; srcB = 0
                 }
 
                 fun resolveColor(tag: String, value: String?): Color? {
@@ -619,7 +619,7 @@ object PptxCanvasEngine {
                             "spPr" -> if (inSp || inPic || inCxnSp) inSpPr = true
                             "xfrm", "txXfrm" -> { inXfrm = true; if (inSpPr) {
                                 if (p.getAttributeValue(null, "flipH") == "1") flipH = true
-                                if (p.getAttributeValue(null, "flipV") == "1") flipV = true }
+                                if (p.getAttributeValue(null, "flipV") == "1") flipV = true; val r = p.getAttributeValue(null, "rot")?.toLongOrNull(); if (r != null) shapeRotDeg = (r / 60000.0).toFloat() }
                             }
                             "off" -> {
                                 val vx = p.getAttributeValue(null, "x")?.toLongOrNull()
@@ -646,12 +646,12 @@ object PptxCanvasEngine {
                                 gChExtY = p.getAttributeValue(null, "cy")?.toDoubleOrNull() ?: 1.0
                             }
                             "prstGeom" -> if (inSpPr) {
-                                val prst = p.getAttributeValue(null, "prst") ?: "rect"
+                                val prst = p.getAttributeValue(null, "prst") ?: "rect"; shapePrstGeom = prst
                                 shapeKind = when {
                                     prst.contains("round", ignoreCase = true) -> "roundRect"
                                     prst.contains("diamond", ignoreCase = true) || prst.contains("flowChartDecision", ignoreCase = true) -> "diamond"
                                     prst.contains("ellipse", ignoreCase = true) || prst.contains("oval", ignoreCase = true) -> "oval"
-                                    prst.contains("Arrow", ignoreCase = true) -> "arrow"
+                                    prst.contains("Arrow", ignoreCase = true) -> if (prst.equals("downArrow", true)) "downArrow" else if (prst.equals("upArrow", true)) "upArrow" else if (prst.equals("leftArrow", true)) "leftArrow" else if (prst.equals("rightArrow", true)) "rightArrow" else "arrow"
                                     else -> "rect"
                                 }
                             }
@@ -698,10 +698,11 @@ object PptxCanvasEngine {
                                 } else if (inBg && embedId != null) {
                                     val target = rels[embedId]?.replace("../", "ppt/")
                                     if (target != null) {
-                                        zipFile.getEntry(target)?.let { bgBitmap = decodeScaledBitmap(zipFile, it, 1280) }
+                                        findZipEntryCaseInsensitive(zipFile, target)?.let { bgBitmap = decodeScaledBitmap(zipFile, it, 1280) }
                                     }
                                 }
                             }
+                            "srcRect" -> if (inPic || inSp) { srcL = p.getAttributeValue(null, "l")?.toIntOrNull()?.coerceIn(0, 99000) ?: srcL; srcT = p.getAttributeValue(null, "t")?.toIntOrNull()?.coerceIn(0, 99000) ?: srcT; srcR = p.getAttributeValue(null, "r")?.toIntOrNull()?.coerceIn(0, 99000) ?: srcR; srcB = p.getAttributeValue(null, "b")?.toIntOrNull()?.coerceIn(0, 99000) ?: srcB }
                             "style" -> if (inSp || inCxnSp) inStyle = true
                             "fillRef" -> if (inStyle) { inFillRef = true; styleFillRefIdx = p.getAttributeValue(null, "idx") ?: "0" }
                             "lnRef" -> if (inStyle) { inLnRef = true; styleLnRefIdx = p.getAttributeValue(null, "idx") ?: "0" }
@@ -830,7 +831,7 @@ object PptxCanvasEngine {
                                             else { x = (slideW * 0.06).toLong(); y = (slideH * 0.22).toLong(); cx = (slideW * 0.88).toLong(); cy = (slideH * 0.65).toLong() }
                                         }
                                     }
-                                    var spBitmap: Bitmap? = null; if (picRId != null) { val target = rels[picRId]?.replace("../", "ppt/"); if (target != null && target.substringAfterLast('.', "").lowercase() in imageExts) { val entry = zipFile.getEntry(target); if (entry != null && entry.size <= 25 * 1024 * 1024) { spBitmap = decodeScaledBitmap(zipFile, entry, 1440) } } }; if (cx > 0L && cy > 0L && (paragraphs.isNotEmpty() || fillColor != null || borderColor != null || spBitmap != null)) {
+                                    var spBitmap: Bitmap? = null; if (picRId != null) { val target = rels[picRId]?.replace("../", "ppt/"); if (target != null && target.substringAfterLast('.', "").lowercase() in imageExts) { val entry = findZipEntryCaseInsensitive(zipFile, target); if (entry != null && entry.size <= 50 * 1024 * 1024) { spBitmap = decodeScaledBitmap(zipFile, entry, 1440)?.let { applySrcRectCrop(it, srcL, srcT, srcR, srcB) } } } }; if (cx > 0L && cy > 0L && (paragraphs.isNotEmpty() || fillColor != null || borderColor != null || spBitmap != null)) {
                                         val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
                                         val scaledParagraphs = applyDarkFillContrast(fillColor, scaleParagraphs(paragraphs.toList(), curFontScale), theme["tx1"] ?: Color(0xFF111827))
                                         elements.add(
@@ -845,7 +846,7 @@ object PptxCanvasEngine {
                                                 shapeKind = shapeKind,
                                                 paragraphs = scaledParagraphs,
                                                 zOrder = zCounter++,
-                                                bitmap = spBitmap, verticalCenter = curVerticalCenter || shapeKind == "diamond" || shapeKind == "roundRect"
+                                                bitmap = spBitmap, verticalCenter = curVerticalCenter || shapeKind == "diamond" || shapeKind == "roundRect", rotDeg = shapeRotDeg, prstGeom = shapePrstGeom
                                             )
                                         )
                                     }
@@ -879,9 +880,9 @@ object PptxCanvasEngine {
                                     if (target != null) {
                                         val ext = target.substringAfterLast('.', "").lowercase()
                                         if (ext in imageExts) {
-                                            val entry = zipFile.getEntry(target)
-                                            if (entry != null && entry.size <= 25 * 1024 * 1024) {
-                                                decodeScaledBitmap(zipFile, entry, 1800)?.let { bmp ->
+                                            val entry = findZipEntryCaseInsensitive(zipFile, target)
+                                            if (entry != null && entry.size <= 50 * 1024 * 1024) {
+                                                decodeScaledBitmap(zipFile, entry, 1800)?.let { applySrcRectCrop(it, srcL, srcT, srcR, srcB) }?.let { bmp ->
                                                     val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack); if (inheritedPh && bmp.width > 0 && bmp.height > 0 && m[2] > 0.0 && m[3] > 0.0) { val imgA = bmp.width.toDouble() / bmp.height.toDouble(); val boxA = m[2] / m[3]; if (imgA > boxA) { val nh = m[2] / imgA; m[1] += (m[3] - nh) / 2.0; m[3] = nh } else { val nw = m[3] * imgA; m[0] += (m[2] - nw) / 2.0; m[2] = nw } }
                                                     elements.add(
                                                         SlideElement(
@@ -889,7 +890,7 @@ object PptxCanvasEngine {
                                                             yFrac = (m[1] / slideH).toFloat().coerceIn(0f, 0.99f),
                                                             wFrac = (m[2] / slideW).toFloat().coerceIn(0.02f, 1f),
                                                             hFrac = (m[3] / slideH).toFloat().coerceIn(0.02f, 1f),
-                                                            bitmap = bmp,
+                                                            bitmap = bmp, rotDeg = shapeRotDeg, prstGeom = shapePrstGeom,
                                                             zOrder = zCounter++
                                                         )
                                                     )
@@ -1019,7 +1020,7 @@ object PptxCanvasEngine {
                 var picRId: String? = null
                 var curVerticalCenter = false
 
-                var curFontScale = 1f; var curRunFont = ""
+                var shapeRotDeg = 0f; var shapePrstGeom = ""; var srcL = 0; var srcT = 0; var srcR = 0; var srcB = 0; var curFontScale = 1f; var curRunFont = ""
                 var shapeDefSize: Float? = null
                 var shapeDefBold: Boolean? = null
                 var shapeDefItalic: Boolean? = null
@@ -1109,7 +1110,7 @@ object PptxCanvasEngine {
                                     prst.contains("round", ignoreCase = true) -> "roundRect"
                                     prst.contains("diamond", ignoreCase = true) || prst.contains("flowChartDecision", ignoreCase = true) -> "diamond"
                                     prst.contains("ellipse", ignoreCase = true) || prst.contains("oval", ignoreCase = true) -> "oval"
-                                    prst.contains("Arrow", ignoreCase = true) -> "arrow"
+                                    prst.contains("Arrow", ignoreCase = true) -> if (prst.equals("downArrow", true)) "downArrow" else if (prst.equals("upArrow", true)) "upArrow" else if (prst.equals("leftArrow", true)) "leftArrow" else if (prst.equals("rightArrow", true)) "rightArrow" else "arrow"
                                     else -> "rect"
                                 }
                             }
@@ -1265,7 +1266,7 @@ object PptxCanvasEngine {
                                             val ext = resolvedTarget.substringAfterLast('.', "").lowercase()
                                             if (ext in imageExts) {
                                                 val imgEntry = zipFile.getEntry(resolvedTarget)
-                                                if (imgEntry != null && imgEntry.size <= 25 * 1024 * 1024) {
+                                                if (imgEntry != null && imgEntry.size <= 50 * 1024 * 1024) {
                                                     bmp = decodeScaledBitmap(zipFile, imgEntry, 1440)
                                                 }
                                             }
@@ -1354,6 +1355,54 @@ object PptxCanvasEngine {
         return runCatching { Color(android.graphics.Color.parseColor("#$hex")) }.getOrNull()
     }
 
+    private fun findZipEntryCaseInsensitive(zipFile: ZipFile, target: String): ZipEntry? { findZipEntryCaseInsensitive(zipFile, target)?.let { return it }; val norm = target.trimStart('/'); zipFile.getEntry(norm)?.let { return it }; val entries = zipFile.entries(); while (entries.hasMoreElements()) { val e = entries.nextElement(); if (e.name.equals(norm, ignoreCase = true)) return e }; return null }
+
+    private fun applySrcRectCrop(bmp: Bitmap, srcL: Int, srcT: Int, srcR: Int, srcB: Int): Bitmap { if (srcL <= 0 && srcT <= 0 && srcR <= 0 && srcB <= 0) return bmp; val cropX = (bmp.width * (srcL / 100000.0)).toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0)); val cropY = (bmp.height * (srcT / 100000.0)).toInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0)); val cropW = (bmp.width - cropX - (bmp.width * (srcR / 100000.0)).toInt()).coerceIn(1, (bmp.width - cropX).coerceAtLeast(1)); val cropH = (bmp.height - cropY - (bmp.height * (srcB / 100000.0)).toInt()).coerceIn(1, (bmp.height - cropY).coerceAtLeast(1)); return if (cropX == 0 && cropY == 0 && cropW == bmp.width && cropH == bmp.height) bmp else runCatching { Bitmap.createBitmap(bmp, cropX, cropY, cropW, cropH) }.getOrDefault(bmp) }
+
+    fun renderDeckToHtml(file: File, maxSlides: Int = 100): String {
+        val sb = StringBuilder()
+        sb.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>*{box-sizing:border-box}body{margin:0;background:#111827;font-family:sans-serif;padding:16px}.slide{position:relative;width:100%;max-width:1280px;aspect-ratio:16/9;margin:0 auto 24px;overflow:hidden;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.35)}.el{position:absolute;overflow:hidden;user-select:text;-webkit-user-select:text}.el img{width:100%;height:100%;object-fit:fill;display:block}.el p{margin:0 0 4px;line-height:1.25}.arrow{position:absolute;inset:0;width:100%;height:100%}</style></head><body>")
+        fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        fun cssColor(c: Color): String { val a = (c.alpha * 255).toInt().coerceIn(0, 255); val r = (c.red * 255).toInt().coerceIn(0, 255); val g = (c.green * 255).toInt().coerceIn(0, 255); val b = (c.blue * 255).toInt().coerceIn(0, 255); return "rgba(" + r + "," + g + "," + b + "," + (a / 255f) + ")" }
+        ZipFile(file).use { zip ->
+            val size = readSlideSize(zip)
+            val nums = ArrayList<Int>()
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) { val nm = entries.nextElement().name; if (nm.startsWith("ppt/slides/slide", true) && nm.endsWith(".xml", true)) { nm.substring(16, nm.length - 4).toIntOrNull()?.let { nums.add(it) } } }
+            nums.sort()
+            for (n in nums.take(maxSlides.coerceAtLeast(1))) {
+                val slide = loadSlide(zip, n, size.first, size.second)
+                sb.append("<section class=\"slide\" data-slide=\"" + slide.slideNumber + "\" style=\"background:" + cssColor(slide.backgroundColor) + ";\">")
+                slide.backgroundBitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;\" alt=\"\"/>") }
+                for (el in slide.elements.sortedBy { it.zOrder }) {
+                    val rot = if (el.rotDeg != 0f) "transform:rotate(" + el.rotDeg + "deg);transform-origin:center center;" else ""
+                    val bg = el.bgColor?.let { "background:" + cssColor(it) + ";" } ?: ""
+                    val brd = el.borderColor?.let { "border:" + el.borderWidthPt + "px solid " + cssColor(it) + ";" } ?: ""
+                    val rad = if (el.shapeKind == "oval") "border-radius:50%;" else if (el.shapeKind == "roundRect") "border-radius:10px;" else ""
+                    sb.append("<div class=\"el\" style=\"left:" + (el.xFrac * 100f) + "%;top:" + (el.yFrac * 100f) + "%;width:" + (el.wFrac * 100f) + "%;height:" + (el.hFrac * 100f) + "%;" + bg + brd + rad + rot + "\">")
+                    if (el.shapeKind == "downArrow" || el.shapeKind == "upArrow" || el.shapeKind == "leftArrow" || el.shapeKind == "rightArrow") {
+                        val pts = when (el.shapeKind) { "downArrow" -> "35,0 65,0 65,55 95,55 50,100 5,55 35,55"; "upArrow" -> "50,0 95,45 65,45 65,100 35,100 35,45 5,45"; "leftArrow" -> "0,50 45,5 45,35 100,35 100,65 45,65 45,95"; else -> "0,35 55,35 55,5 100,50 55,95 55,65 0,65" }
+                        sb.append("<svg class=\"arrow\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\"><polygon points=\"" + pts + "\" fill=\"" + (el.bgColor?.let { cssColor(it) } ?: "#2563eb") + "\"/></svg>")
+                    }
+                    el.bitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" alt=\"\"/>") }
+                    for (para in el.paragraphs) {
+                        val al = when (para.align) { "ctr" -> "center"; "r" -> "right"; "just" -> "justify"; else -> "left" }
+                        sb.append("<p style=\"text-align:" + al + ";\">")
+                        if (para.bullet.isNotEmpty()) sb.append(esc(para.bullet) + " ")
+                        for (run in para.runs) {
+                            sb.append("<span style=\"font-size:" + run.fontSizePt + "pt;font-weight:" + (if (run.bold) "700" else "400") + ";font-style:" + (if (run.italic) "italic" else "normal") + ";color:" + cssColor(run.color) + ";\">" + esc(run.text) + "</span>")
+                        }
+                        sb.append("</p>")
+                    }
+                    sb.append("</div>")
+                }
+                sb.append("</section>")
+            }
+        }
+        sb.append("</body></html>")
+        return sb.toString()
+    }
+
     fun decodeScaledBitmap(zipFile: ZipFile, entry: ZipEntry, maxDim: Int): Bitmap? {
         return runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1367,5 +1416,49 @@ object PptxCanvasEngine {
             }
             zipFile.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, decodeOpts) }
         }.getOrNull()
+    }
+
+    fun renderDeckToHtml(file: File, maxSlides: Int = 100): String {
+        val sb = StringBuilder()
+        sb.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>*{box-sizing:border-box}body{margin:0;background:#111827;font-family:sans-serif;padding:16px}.slide{position:relative;width:100%;max-width:1280px;aspect-ratio:16/9;margin:0 auto 24px;overflow:hidden;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.35)}.el{position:absolute;overflow:hidden;user-select:text;-webkit-user-select:text}.el img{width:100%;height:100%;object-fit:fill;display:block}.el p{margin:0 0 4px;line-height:1.25}.arrow{position:absolute;inset:0;width:100%;height:100%}</style></head><body>")
+        fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        fun cssColor(c: Color): String { val a = (c.alpha * 255).toInt().coerceIn(0, 255); val r = (c.red * 255).toInt().coerceIn(0, 255); val g = (c.green * 255).toInt().coerceIn(0, 255); val b = (c.blue * 255).toInt().coerceIn(0, 255); return "rgba(" + r + "," + g + "," + b + "," + (a / 255f) + ")" }
+        ZipFile(file).use { zip ->
+            val size = readSlideSize(zip)
+            val nums = ArrayList<Int>()
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) { val nm = entries.nextElement().name; if (nm.startsWith("ppt/slides/slide", true) && nm.endsWith(".xml", true)) { nm.substring(16, nm.length - 4).toIntOrNull()?.let { nums.add(it) } } }
+            nums.sort()
+            for (n in nums.take(maxSlides.coerceAtLeast(1))) {
+                val slide = loadSlide(zip, n, size.first, size.second)
+                sb.append("<section class=\"slide\" data-slide=\"" + slide.slideNumber + "\" style=\"background:" + cssColor(slide.backgroundColor) + ";\">")
+                slide.backgroundBitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;\" alt=\"\"/>") }
+                for (el in slide.elements.sortedBy { it.zOrder }) {
+                    val rot = if (el.rotDeg != 0f) "transform:rotate(" + el.rotDeg + "deg);transform-origin:center center;" else ""
+                    val bg = el.bgColor?.let { "background:" + cssColor(it) + ";" } ?: ""
+                    val brd = el.borderColor?.let { "border:" + el.borderWidthPt + "px solid " + cssColor(it) + ";" } ?: ""
+                    val rad = if (el.shapeKind == "oval") "border-radius:50%;" else if (el.shapeKind == "roundRect") "border-radius:10px;" else ""
+                    sb.append("<div class=\"el\" style=\"left:" + (el.xFrac * 100f) + "%;top:" + (el.yFrac * 100f) + "%;width:" + (el.wFrac * 100f) + "%;height:" + (el.hFrac * 100f) + "%;" + bg + brd + rad + rot + "\">")
+                    if (el.shapeKind == "downArrow" || el.shapeKind == "upArrow" || el.shapeKind == "leftArrow" || el.shapeKind == "rightArrow") {
+                        val pts = when (el.shapeKind) { "downArrow" -> "35,0 65,0 65,55 95,55 50,100 5,55 35,55"; "upArrow" -> "50,0 95,45 65,45 65,100 35,100 35,45 5,45"; "leftArrow" -> "0,50 45,5 45,35 100,35 100,65 45,65 45,95"; else -> "0,35 55,35 55,5 100,50 55,95 55,65 0,65" }
+                        sb.append("<svg class=\"arrow\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\"><polygon points=\"" + pts + "\" fill=\"" + (el.bgColor?.let { cssColor(it) } ?: "#2563eb") + "\"/></svg>")
+                    }
+                    el.bitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" alt=\"\"/>") }
+                    for (para in el.paragraphs) {
+                        val al = when (para.align) { "ctr" -> "center"; "r" -> "right"; "just" -> "justify"; else -> "left" }
+                        sb.append("<p style=\"text-align:" + al + ";\">")
+                        if (para.bullet.isNotEmpty()) sb.append(esc(para.bullet) + " ")
+                        for (run in para.runs) {
+                            sb.append("<span style=\"font-size:" + run.fontSizePt + "pt;font-weight:" + (if (run.bold) "700" else "400") + ";font-style:" + (if (run.italic) "italic" else "normal") + ";color:" + cssColor(run.color) + ";\">" + esc(run.text) + "</span>")
+                        }
+                        sb.append("</p>")
+                    }
+                    sb.append("</div>")
+                }
+                sb.append("</section>")
+            }
+        }
+        sb.append("</body></html>")
+        return sb.toString()
     }
 }
