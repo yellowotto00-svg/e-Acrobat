@@ -113,7 +113,7 @@ object PptxCanvasEngine {
         }.getOrDefault(12192000L to 6858000L)
     }
 
-    private fun readThemeColors(zipFile: ZipFile): Map<String, Color> {
+    private fun readThemeColors(zipFile: ZipFile, themePath: String = "ppt/theme/theme1.xml"): Map<String, Color> {
         val defaults = mutableMapOf(
             "dk1" to Color(0xFF111827), "tx1" to Color(0xFF111827),
             "lt1" to Color(0xFFFFFFFF), "bg1" to Color(0xFFFFFFFF),
@@ -123,7 +123,7 @@ object PptxCanvasEngine {
             "accent3" to Color(0xFF64748B), "accent4" to Color(0xFFD97706),
             "accent5" to Color(0xFF0284C7), "accent6" to Color(0xFF16A34A)
         )
-        val entry = zipFile.getEntry("ppt/theme/theme1.xml") ?: return defaults
+        val entry = zipFile.getEntry(themePath) ?: zipFile.getEntry("ppt/theme/theme1.xml") ?: return defaults
         runCatching {
             zipFile.getInputStream(entry).use { stream ->
                 val p = Xml.newPullParser().apply {
@@ -376,13 +376,21 @@ object PptxCanvasEngine {
         }
     }
 
+    private fun applyDarkFillContrast(bgColor: Color?, paragraphs: List<SlideParagraph>, defaultTxColor: Color): List<SlideParagraph> {
+        if (bgColor == null) return paragraphs
+        val lum = 0.299f * bgColor.red + 0.587f * bgColor.green + 0.114f * bgColor.blue
+        if (lum >= 0.52f) return paragraphs
+        val darkDefault = Color(0xFF111827)
+        return paragraphs.map { p -> p.copy(runs = p.runs.map { r -> if (r.color == defaultTxColor || r.color == darkDefault) r.copy(color = Color.White) else r }) }
+    }
+
     fun loadSlide(zipFile: ZipFile, slideNum: Int, slideW: Long, slideH: Long): PositionedSlide {
         val ratio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.1f, 2.2f)
         val slideWidthPt = (slideW / 12700f).coerceIn(400f, 1600f)
         val slideEntry = zipFile.getEntry("ppt/slides/slide$slideNum.xml")
             ?: return PositionedSlide(slideNum, ratio, slideWidthPt, Color.White, null, emptyList(), 0)
 
-        val theme = readThemeColors(zipFile)
+        var theme = readThemeColors(zipFile)
         val rels = readRels(zipFile, "ppt/slides/_rels/slide$slideNum.xml.rels")
 
         val drawingTargets = rels.values
@@ -425,7 +433,7 @@ object PptxCanvasEngine {
             masterTarget = layoutRels.values.firstOrNull { it.contains("slideMaster") }?.replace("../", "ppt/")
             if (masterTarget != null) {
                 val masterName = masterTarget.substringAfterLast('/')
-                masterRelsPath = "ppt/slideMasters/_rels/$masterName.rels"
+                masterRelsPath = "ppt/slideMasters/_rels/$masterName.rels"; val masterRels = readRels(zipFile, masterRelsPath); val masterThemeTarget = masterRels.values.firstOrNull { it.contains("theme/") }; if (masterThemeTarget != null) { val masterThemePath = if (masterThemeTarget.startsWith("../")) masterThemeTarget.replaceFirst("../", "ppt/") else if (masterThemeTarget.startsWith("/")) masterThemeTarget.removePrefix("/") else if (masterThemeTarget.startsWith("ppt/")) masterThemeTarget else "ppt/slideMasters/$masterThemeTarget"; theme = readThemeColors(zipFile, masterThemePath) }
                 placeholders.putAll(readPlaceholders(zipFile, masterTarget))
                 inheritedBg = readBackgroundColor(zipFile, masterTarget, theme)
             }
@@ -452,6 +460,9 @@ object PptxCanvasEngine {
                 var gChOffX = 0.0; var gChOffY = 0.0; var gChExtX = 0.0; var gChExtY = 0.0
 
                 var fallbackDepth = 0
+                var inChoice = false
+                var choiceHasPicOrSp = false
+                var allowFallback = false
                 var inBg = false
                 var inSp = false
                 var inStyle = false
@@ -463,7 +474,7 @@ object PptxCanvasEngine {
                 var inPic = false
                 var inCxnSp = false
                 var inGraphicFrame = false
-                var inSpPr = false
+                var inSpPr = false; var inXfrm = false; var hasExplicitFill = false
                 var inLn = false
                 var inSolidFill = false
                 var inNoFill = false
@@ -534,8 +545,8 @@ object PptxCanvasEngine {
                         when {
                             inRPr && inSolidFill -> curColor = c
                             inLn && inSolidFill -> borderColor = c
-                            inSpPr && inSolidFill && !inLn && !inNoFill -> fillColor = c
-                            inStyle && inFillRef && styleFillRefIdx != "0" && fillColor == null && !inNoFill -> fillColor = c
+                            inSpPr && inSolidFill && !inLn && !inNoFill -> { fillColor = c; hasExplicitFill = true }
+                            inStyle && inFillRef && styleFillRefIdx != "0" && !hasExplicitFill && fillColor == null && !inNoFill -> { val hasMod = pendingLumMod != null || pendingLumOff != null || pendingTint != null || pendingShade != null; fillColor = if (!hasMod && styleFillRefIdx == "1") applyColorMod(base, 0.25f, null, null, null) else c }
                             inStyle && inLnRef && styleLnRefIdx != "0" && borderColor == null -> borderColor = c
                             inBg && inSolidFill -> bgColor = c
                         }
@@ -554,7 +565,7 @@ object PptxCanvasEngine {
                     pDefSize = null; pDefBold = null; pDefItalic = null
                     clearPendingColor()
                     paragraphs.clear(); curRuns.clear()
-                    inSpPr = false; inLn = false; inSolidFill = false; inNoFill = false
+                    inSpPr = false; inXfrm = false; hasExplicitFill = false; inLn = false; inSolidFill = false; inNoFill = false
                     inStyle = false; inFillRef = false; inLnRef = false
                     styleFillRefIdx = "0"; styleLnRefIdx = "0"
                     inTxBody = false; inBodyPr = false; inLstStyle = false; inPPr = false
@@ -567,17 +578,21 @@ object PptxCanvasEngine {
 
                 var ev = p.eventType
                 while (ev != XmlPullParser.END_DOCUMENT) {
-                    if (ev == XmlPullParser.START_TAG && p.name == "Fallback") {
+                    if (ev == XmlPullParser.START_TAG && p.name == "AlternateContent") { choiceHasPicOrSp = false; allowFallback = false; ev = p.next(); continue }
+                    if (ev == XmlPullParser.START_TAG && p.name == "Choice") { inChoice = true; choiceHasPicOrSp = false; ev = p.next(); continue }
+                    if (ev == XmlPullParser.END_TAG && p.name == "Choice") { inChoice = false; ev = p.next(); continue }
+                    if (ev == XmlPullParser.START_TAG && p.name == "Fallback") { if (fallbackDepth == 0 && !choiceHasPicOrSp) allowFallback = true
                         fallbackDepth++
                         ev = p.next()
                         continue
                     }
                     if (ev == XmlPullParser.END_TAG && p.name == "Fallback") {
-                        if (fallbackDepth > 0) fallbackDepth--
+                        if (fallbackDepth == 1) allowFallback = false; if (fallbackDepth > 0) fallbackDepth--
                         ev = p.next()
                         continue
                     }
-                    if (fallbackDepth > 0) {
+                    if (ev == XmlPullParser.START_TAG && inChoice && (p.name == "pic" || p.name == "sp")) choiceHasPicOrSp = true
+                    if (fallbackDepth > 0 && !allowFallback) {
                         ev = p.next()
                         continue
                     }
@@ -602,16 +617,16 @@ object PptxCanvasEngine {
                                 phIdx = p.getAttributeValue(null, "idx")
                             }
                             "spPr" -> if (inSp || inPic || inCxnSp) inSpPr = true
-                            "xfrm" -> if (inSpPr) {
+                            "xfrm", "txXfrm" -> { inXfrm = true; if (inSpPr) {
                                 if (p.getAttributeValue(null, "flipH") == "1") flipH = true
-                                if (p.getAttributeValue(null, "flipV") == "1") flipV = true
+                                if (p.getAttributeValue(null, "flipV") == "1") flipV = true }
                             }
                             "off" -> {
                                 val vx = p.getAttributeValue(null, "x")?.toLongOrNull()
                                 val vy = p.getAttributeValue(null, "y")?.toLongOrNull()
                                 if (vx != null && vy != null) {
                                     if (inGrpSpPr) { gOffX = vx.toDouble(); gOffY = vy.toDouble() }
-                                    else if ((inSpPr || inGraphicFrame) && cx == 0L) { x = vx; y = vy }
+                                    else if (inXfrm && (inSpPr || inGraphicFrame) && cx == 0L) { x = vx; y = vy }
                                 }
                             }
                             "ext" -> {
@@ -619,7 +634,7 @@ object PptxCanvasEngine {
                                 val vcy = p.getAttributeValue(null, "cy")?.toLongOrNull()
                                 if (vcx != null && vcy != null) {
                                     if (inGrpSpPr) { gExtX = vcx.toDouble(); gExtY = vcy.toDouble() }
-                                    else if ((inSpPr || inGraphicFrame) && cx == 0L) { cx = vcx; cy = vcy }
+                                    else if (inXfrm && (inSpPr || inGraphicFrame) && cx == 0L) { cx = vcx; cy = vcy }
                                 }
                             }
                             "chOff" -> if (inGrpSpPr) {
@@ -653,7 +668,7 @@ object PptxCanvasEngine {
                             "solidFill" -> { inSolidFill = true; inNoFill = false }
                             "noFill" -> {
                                 inNoFill = true
-                                if (inSpPr && !inLn && !inRPr) fillColor = null
+                                if (inSpPr && !inLn && !inRPr) { fillColor = null; hasExplicitFill = true }
                             }
                             "srgbClr", "schemeClr" -> {
                                 pendingColorTag = p.name
@@ -774,6 +789,7 @@ object PptxCanvasEngine {
                                 inGrpSpPr = false
                             }
                             "grpSp" -> if (groupStack.isNotEmpty()) groupStack.removeAt(groupStack.lastIndex)
+                            "xfrm", "txXfrm" -> inXfrm = false
                             "spPr" -> inSpPr = false
                             "ln" -> inLn = false
                             "srgbClr", "schemeClr" -> if (p.name == pendingColorTag) commitPendingColor()
@@ -809,10 +825,14 @@ object PptxCanvasEngine {
                                     if (cx == 0L || cy == 0L) {
                                         val ph = phIdx?.let { placeholders["idx:$it"] } ?: phType?.let { placeholders["type:$it"] }
                                         if (ph != null) { x = ph.x; y = ph.y; cx = ph.cx; cy = ph.cy }
+                                        if ((cx == 0L || cy == 0L) && paragraphs.isNotEmpty()) {
+                                            if (phType == "title" || phType == "ctrTitle") { x = (slideW * 0.06).toLong(); y = (slideH * 0.05).toLong(); cx = (slideW * 0.88).toLong(); cy = (slideH * 0.14).toLong() }
+                                            else { x = (slideW * 0.06).toLong(); y = (slideH * 0.22).toLong(); cx = (slideW * 0.88).toLong(); cy = (slideH * 0.65).toLong() }
+                                        }
                                     }
                                     if (cx > 0L && cy > 0L && (paragraphs.isNotEmpty() || fillColor != null || borderColor != null)) {
                                         val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
-                                        val scaledParagraphs = scaleParagraphs(paragraphs.toList(), curFontScale)
+                                        val scaledParagraphs = applyDarkFillContrast(fillColor, scaleParagraphs(paragraphs.toList(), curFontScale), theme["tx1"] ?: Color(0xFF111827))
                                         elements.add(
                                             SlideElement(
                                                 xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.99f),
@@ -974,7 +994,7 @@ object PptxCanvasEngine {
                 }
 
                 var inSp = false
-                var inSpPr = false
+                var inSpPr = false; var inXfrm = false; var hasExplicitFill = false
                 var inLn = false
                 var inSolidFill = false
                 var inNoFill = false
@@ -1040,8 +1060,8 @@ object PptxCanvasEngine {
                         when {
                             inRPr && inSolidFill -> curColor = c
                             inLn && inSolidFill -> borderColor = c
-                            inSpPr && inSolidFill && !inLn && !inNoFill -> fillColor = c
-                            inStyle && inFillRef && styleFillRefIdx != "0" && fillColor == null && !inNoFill -> fillColor = c
+                            inSpPr && inSolidFill && !inLn && !inNoFill -> { fillColor = c; hasExplicitFill = true }
+                            inStyle && inFillRef && styleFillRefIdx != "0" && !hasExplicitFill && fillColor == null && !inNoFill -> { val hasMod = pendingLumMod != null || pendingLumOff != null || pendingTint != null || pendingShade != null; fillColor = if (!hasMod && styleFillRefIdx == "1") applyColorMod(base, 0.25f, null, null, null) else c }
                             inStyle && inLnRef && styleLnRefIdx != "0" && borderColor == null -> borderColor = c
                         }
                     }
@@ -1057,7 +1077,7 @@ object PptxCanvasEngine {
                     pDefSize = null; pDefBold = null; pDefItalic = null
                     clearPendingColor()
                     paragraphs.clear(); curRuns.clear()
-                    inSpPr = false; inLn = false; inSolidFill = false; inNoFill = false
+                    inSpPr = false; inXfrm = false; hasExplicitFill = false; inLn = false; inSolidFill = false; inNoFill = false
                     inStyle = false; inFillRef = false; inLnRef = false
                     styleFillRefIdx = "0"; styleLnRefIdx = "0"
                     inTxBody = false; inBodyPr = false; inLstStyle = false; inP = false; inPPr = false; inR = false; inRPr = false
@@ -1074,11 +1094,12 @@ object PptxCanvasEngine {
                         XmlPullParser.START_TAG -> when (p.name) {
                             "sp" -> { inSp = true; resetSp() }
                             "spPr" -> if (inSp) inSpPr = true
-                            "off" -> if (inSpPr && cx == 0L) {
+                            "xfrm", "txXfrm" -> inXfrm = true
+                            "off" -> if (inXfrm && inSpPr && cx == 0L) {
                                 x = p.getAttributeValue(null, "x")?.toLongOrNull() ?: 0L
                                 y = p.getAttributeValue(null, "y")?.toLongOrNull() ?: 0L
                             }
-                            "ext" -> if (inSpPr && cx == 0L) {
+                            "ext" -> if (inXfrm && inSpPr && cx == 0L) {
                                 cx = p.getAttributeValue(null, "cx")?.toLongOrNull() ?: 0L
                                 cy = p.getAttributeValue(null, "cy")?.toLongOrNull() ?: 0L
                             }
@@ -1101,7 +1122,7 @@ object PptxCanvasEngine {
                             "solidFill" -> { inSolidFill = true; inNoFill = false }
                             "noFill" -> {
                                 inNoFill = true
-                                if (inSpPr && !inLn && !inRPr) fillColor = null
+                                if (inSpPr && !inLn && !inRPr) { fillColor = null; hasExplicitFill = true }
                             }
                             "style" -> if (inSp) inStyle = true
                             "fillRef" -> if (inStyle) {
@@ -1201,6 +1222,7 @@ object PptxCanvasEngine {
                         }
 
                         XmlPullParser.END_TAG -> when (p.name) {
+                            "xfrm", "txXfrm" -> inXfrm = false
                             "spPr" -> inSpPr = false
                             "ln" -> inLn = false
                             "srgbClr", "schemeClr" -> if (p.name == pendingColorTag) commitPendingColor()
@@ -1310,7 +1332,7 @@ object PptxCanvasEngine {
                 borderColor = s.borderColor,
                 borderWidthPt = s.borderWidthPt,
                 shapeKind = s.shapeKind,
-                paragraphs = s.paragraphs,
+                paragraphs = applyDarkFillContrast(s.bgColor, s.paragraphs, theme["tx1"] ?: Color(0xFF111827)),
                 bitmap = s.bitmap,
                 zOrder = s.zOrder,
                 verticalCenter = s.verticalCenter
