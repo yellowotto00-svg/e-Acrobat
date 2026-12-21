@@ -693,7 +693,7 @@ object PptxCanvasEngine {
                                     ?: (0 until p.attributeCount).firstOrNull { p.getAttributeName(it) == "embed" }?.let { p.getAttributeValue(it) }
                                     ?: p.getAttributeValue(relNs, "link")
                                     ?: (0 until p.attributeCount).firstOrNull { p.getAttributeName(it) == "link" }?.let { p.getAttributeValue(it) }
-                                if (inPic && embedId != null) {
+                                if ((inPic || inSp) && embedId != null) {
                                     picRId = embedId
                                 } else if (inBg && embedId != null) {
                                     val target = rels[embedId]?.replace("../", "ppt/")
@@ -830,7 +830,7 @@ object PptxCanvasEngine {
                                             else { x = (slideW * 0.06).toLong(); y = (slideH * 0.22).toLong(); cx = (slideW * 0.88).toLong(); cy = (slideH * 0.65).toLong() }
                                         }
                                     }
-                                    if (cx > 0L && cy > 0L && (paragraphs.isNotEmpty() || fillColor != null || borderColor != null)) {
+                                    var spBitmap: Bitmap? = null; if (picRId != null) { val target = rels[picRId]?.replace("../", "ppt/"); if (target != null && target.substringAfterLast('.', "").lowercase() in imageExts) { val entry = zipFile.getEntry(target); if (entry != null && entry.size <= 25 * 1024 * 1024) { spBitmap = decodeScaledBitmap(zipFile, entry, 1440) } } }; if (cx > 0L && cy > 0L && (paragraphs.isNotEmpty() || fillColor != null || borderColor != null || spBitmap != null)) {
                                         val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
                                         val scaledParagraphs = applyDarkFillContrast(fillColor, scaleParagraphs(paragraphs.toList(), curFontScale), theme["tx1"] ?: Color(0xFF111827))
                                         elements.add(
@@ -845,7 +845,7 @@ object PptxCanvasEngine {
                                                 shapeKind = shapeKind,
                                                 paragraphs = scaledParagraphs,
                                                 zOrder = zCounter++,
-                                                verticalCenter = curVerticalCenter || shapeKind == "diamond" || shapeKind == "roundRect"
+                                                bitmap = spBitmap, verticalCenter = curVerticalCenter || shapeKind == "diamond" || shapeKind == "roundRect"
                                             )
                                         )
                                     }
