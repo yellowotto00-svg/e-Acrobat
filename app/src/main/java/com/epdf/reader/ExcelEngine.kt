@@ -596,10 +596,10 @@ object ExcelEngine {
     overflow: auto;
   }
   table {
-    border-collapse: separate;
-    border-spacing: 0;
-    table-layout: fixed;
-    min-width: 100%;
+    border-collapse: collapse;
+    width: max-content;
+    table-layout: auto;
+    background: #FFFFFF;
   }
   th.corner {
     position: sticky;
@@ -644,15 +644,14 @@ object ExcelEngine {
     text-align: center;
     user-select: none;
   }
-  td {
-    border-right: 1px solid #CBD5E1;
-    border-bottom: 1px solid #CBD5E1;
-    white-space: pre-wrap;
-    word-break: break-word;
-    padding: 6px 9px;
-    font-size: 13px;
+  th, td {
+    border: 1px solid #94A3B8;
+    padding: 7px 14px;
+    font-size: 14px;
     line-height: 1.35;
     vertical-align: middle;
+  }
+  td {
     cursor: cell;
   }
   td.excel-selected {
@@ -672,8 +671,8 @@ object ExcelEngine {
         )
 
         for (c in 0 until sheet.colCount) {
-            val w = sheet.colWidthsDp.getOrElse(c) { 88 }
-            sb.append("<col style=\"width:").append(w).append("px\">\n")
+            val w = (sheet.colWidthsDp.getOrElse(c) { 110 }).coerceIn(105, 300)
+            sb.append("<col style=\"min-width: ").append(w).append("px;\">\n")
         }
         sb.append("</colgroup>\n<thead>\n<tr><th class=\"corner\"></th>")
         for (c in 0 until sheet.colCount) {
@@ -708,6 +707,11 @@ object ExcelEngine {
                 }
                 if (textAlign.isNotEmpty()) {
                     styles.append("text-align:").append(textAlign).append(";")
+                }
+                if (cell.text.length <= 36 && !cell.text.contains('\n')) {
+                    styles.append("white-space: nowrap;")
+                } else {
+                    styles.append("white-space: pre-wrap; min-width: 180px; max-width: 320px;")
                 }
 
                 val ref = "${indexToColLetters(c)}${r + 1}"
