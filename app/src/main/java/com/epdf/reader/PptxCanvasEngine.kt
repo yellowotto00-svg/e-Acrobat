@@ -5,9 +5,22 @@ import android.graphics.BitmapFactory
 import android.util.Xml
 import androidx.compose.ui.graphics.Color
 import org.xmlpull.v1.XmlPullParser
-import java.io.ByteArrayInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+
+data class SlideRun(
+    val text: String,
+    val fontSizePt: Float = 18f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val color: Color = Color(0xFF111827)
+)
+
+data class SlideParagraph(
+    val runs: List<SlideRun>,
+    val align: String = "l",
+    val bullet: String = ""
+)
 
 data class SlideElement(
     val xFrac: Float,
@@ -16,35 +29,50 @@ data class SlideElement(
     val hFrac: Float,
     val bgColor: Color? = null,
     val borderColor: Color? = null,
-    val isRounded: Boolean = false,
-    val isDiamond: Boolean = false,
-    val textLines: List<SlideTextLine> = emptyList(),
+    val borderWidthPt: Float = 1f,
+    val shapeKind: String = "rect",
+    val paragraphs: List<SlideParagraph> = emptyList(),
     val bitmap: Bitmap? = null,
     val tableRows: List<List<String>> = emptyList(),
+    val isConnector: Boolean = false,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val hasArrowEnd: Boolean = false,
     val zOrder: Int = 0
 )
 
-data class SlideTextLine(
-    val text: String,
-    val fontSizePt: Float,
-    val bold: Boolean,
-    val italic: Boolean,
-    val color: Color,
-    val align: String // "l", "ctr", "r"
-)
-
 data class PositionedSlide(
-    val number: Int,
+    val slideNumber: Int,
     val aspectRatio: Float,
-    val bgColor: Color,
-    val bgBitmap: Bitmap?,
+    val slideWidthPt: Float,
+    val backgroundColor: Color,
+    val backgroundBitmap: Bitmap?,
     val elements: List<SlideElement>,
     val skippedMediaCount: Int
 )
 
+private data class GroupFrame(
+    val offX: Double,
+    val offY: Double,
+    val extX: Double,
+    val extY: Double,
+    val chOffX: Double,
+    val chOffY: Double,
+    val chExtX: Double,
+    val chExtY: Double
+)
+
+private data class PlaceholderRect(
+    val x: Long,
+    val y: Long,
+    val cx: Long,
+    val cy: Long,
+    val defaultFontPt: Float? = null
+)
+
 object PptxCanvasEngine {
     private val imageExts = setOf("png", "jpg", "jpeg", "webp", "bmp")
-    private val mediaExts = setOf("mp4", "mov", "avi", "wmv", "mkv", "mp3", "wav", "m4a")
+    private val mediaExts = setOf("mp4", "mov", "avi", "wmv", "m4v", "mp3", "wav", "m4a", "bin")
 
     fun readSlideSize(zipFile: ZipFile): Pair<Long, Long> {
         val entry = zipFile.getEntry("ppt/presentation.xml") ?: return 12192000L to 6858000L
@@ -68,260 +96,561 @@ object PptxCanvasEngine {
         }.getOrDefault(12192000L to 6858000L)
     }
 
-    fun loadSlide(zipFile: ZipFile, slideNum: Int, slideW: Long, slideH: Long): PositionedSlide {
-        val ratio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.2f, 2.2f)
-        val slideEntry = zipFile.getEntry("ppt/slides/slide$slideNum.xml")
-            ?: return PositionedSlide(slideNum, ratio, Color.White, null, emptyList(), 0)
-        val rels = zipFile.getEntry("ppt/slides/_rels/slide$slideNum.xml.rels")
-            ?.let { parseRels(zipFile.getInputStream(it).use { s -> s.readBytes() }) }
-            .orEmpty()
+    private fun readThemeColors(zipFile: ZipFile): Map<String, Color> {
+        val defaults = mutableMapOf(
+            "dk1" to Color(0xFF111827), "tx1" to Color(0xFF111827),
+            "lt1" to Color(0xFFFFFFFF), "bg1" to Color(0xFFFFFFFF),
+            "dk2" to Color(0xFF334155), "tx2" to Color(0xFF334155),
+            "lt2" to Color(0xFFF1F5F9), "bg2" to Color(0xFFF1F5F9),
+            "accent1" to Color(0xFF2563EB), "accent2" to Color(0xFFEA580C),
+            "accent3" to Color(0xFF64748B), "accent4" to Color(0xFFD97706),
+            "accent5" to Color(0xFF0284C7), "accent6" to Color(0xFF16A34A)
+        )
+        val entry = zipFile.getEntry("ppt/theme/theme1.xml") ?: return defaults
+        runCatching {
+            zipFile.getInputStream(entry).use { stream ->
+                val p = Xml.newPullParser().apply {
+                    setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+                    setInput(stream, "UTF-8")
+                }
+                var ev = p.eventType
+                var curSlot: String? = null
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    if (ev == XmlPullParser.START_TAG) {
+                        when (p.name) {
+                            "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6" -> curSlot = p.name
+                            "srgbClr" -> curSlot?.let { slot ->
+                                parseHexColor(p.getAttributeValue(null, "val"))?.let { defaults[slot] = it }
+                            }
+                            "sysClr" -> curSlot?.let { slot ->
+                                parseHexColor(p.getAttributeValue(null, "lastClr"))?.let { defaults[slot] = it }
+                            }
+                        }
+                    } else if (ev == XmlPullParser.END_TAG && p.name == curSlot) {
+                        curSlot = null
+                    }
+                    ev = p.next()
+                }
+            }
+            defaults["tx1"] = defaults["dk1"]!!
+            defaults["bg1"] = defaults["lt1"]!!
+            defaults["tx2"] = defaults["dk2"]!!
+            defaults["bg2"] = defaults["lt2"]!!
+        }
+        return defaults
+    }
 
-        var bgColor = Color.White
+    private fun readRels(zipFile: ZipFile, relsPath: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        val entry = zipFile.getEntry(relsPath) ?: return map
+        runCatching {
+            zipFile.getInputStream(entry).use { stream ->
+                val p = Xml.newPullParser().apply {
+                    setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+                    setInput(stream, "UTF-8")
+                }
+                var ev = p.eventType
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    if (ev == XmlPullParser.START_TAG && p.name == "Relationship") {
+                        val id = p.getAttributeValue(null, "Id")
+                        val target = p.getAttributeValue(null, "Target")
+                        if (!id.isNullOrBlank() && !target.isNullOrBlank()) map[id] = target
+                    }
+                    ev = p.next()
+                }
+            }
+        }
+        return map
+    }
+
+    private fun readPlaceholders(zipFile: ZipFile, xmlPath: String): Map<String, PlaceholderRect> {
+        val result = mutableMapOf<String, PlaceholderRect>()
+        val entry = zipFile.getEntry(xmlPath) ?: return result
+        runCatching {
+            zipFile.getInputStream(entry).use { stream ->
+                val p = Xml.newPullParser().apply {
+                    setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+                    setInput(stream, "UTF-8")
+                }
+                var inSp = false
+                var phType: String? = null
+                var phIdx: String? = null
+                var x = 0L; var y = 0L; var cx = 0L; var cy = 0L
+                var defSz: Float? = null
+                var ev = p.eventType
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    when (ev) {
+                        XmlPullParser.START_TAG -> when (p.name) {
+                            "sp" -> { inSp = true; phType = null; phIdx = null; x = 0; y = 0; cx = 0; cy = 0; defSz = null }
+                            "ph" -> if (inSp) {
+                                phType = p.getAttributeValue(null, "type")
+                                phIdx = p.getAttributeValue(null, "idx")
+                            }
+                            "off" -> if (inSp && cx == 0L) {
+                                x = p.getAttributeValue(null, "x")?.toLongOrNull() ?: 0L
+                                y = p.getAttributeValue(null, "y")?.toLongOrNull() ?: 0L
+                            }
+                            "ext" -> if (inSp && cx == 0L) {
+                                cx = p.getAttributeValue(null, "cx")?.toLongOrNull() ?: 0L
+                                cy = p.getAttributeValue(null, "cy")?.toLongOrNull() ?: 0L
+                            }
+                            "defRPr" -> if (inSp && defSz == null) {
+                                defSz = p.getAttributeValue(null, "sz")?.toFloatOrNull()?.div(100f)
+                            }
+                        }
+                        XmlPullParser.END_TAG -> if (p.name == "sp" && inSp) {
+                            if (cx > 0L && cy > 0L) {
+                                val rect = PlaceholderRect(x, y, cx, cy, defSz)
+                                if (!phIdx.isNullOrBlank()) result["idx:$phIdx"] = rect
+                                if (!phType.isNullOrBlank()) result["type:$phType"] = rect
+                            }
+                            inSp = false
+                        }
+                    }
+                    ev = p.next()
+                }
+            }
+        }
+        return result
+    }
+
+    private fun readBackgroundColor(zipFile: ZipFile, xmlPath: String, theme: Map<String, Color>): Color? {
+        val entry = zipFile.getEntry(xmlPath) ?: return null
+        return runCatching {
+            zipFile.getInputStream(entry).use { stream ->
+                val p = Xml.newPullParser().apply {
+                    setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+                    setInput(stream, "UTF-8")
+                }
+                var inBg = false
+                var ev = p.eventType
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    if (ev == XmlPullParser.START_TAG) {
+                        when (p.name) {
+                            "bg" -> inBg = true
+                            "srgbClr" -> if (inBg) return parseHexColor(p.getAttributeValue(null, "val"))
+                            "schemeClr" -> if (inBg) return theme[p.getAttributeValue(null, "val")]
+                        }
+                    } else if (ev == XmlPullParser.END_TAG && p.name == "bg") {
+                        inBg = false
+                    }
+                    ev = p.next()
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun mapGroupRect(
+        x: Double, y: Double, cx: Double, cy: Double,
+        frames: List<GroupFrame>
+    ): DoubleArray {
+        var rx = x; var ry = y; var rw = cx; var rh = cy
+        for (i in frames.size - 1 downTo 0) {
+            val f = frames[i]
+            val sx = if (f.chExtX > 0.0) f.extX / f.chExtX else 1.0
+            val sy = if (f.chExtY > 0.0) f.extY / f.chExtY else 1.0
+            rx = f.offX + (rx - f.chOffX) * sx
+            ry = f.offY + (ry - f.chOffY) * sy
+            rw *= sx
+            rh *= sy
+        }
+        return doubleArrayOf(rx, ry, rw, rh)
+    }
+
+    fun loadSlide(zipFile: ZipFile, slideNum: Int, slideW: Long, slideH: Long): PositionedSlide {
+        val ratio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.1f, 2.2f)
+        val slideWidthPt = (slideW / 12700f).coerceIn(400f, 1600f)
+        val slideEntry = zipFile.getEntry("ppt/slides/slide$slideNum.xml")
+            ?: return PositionedSlide(slideNum, ratio, slideWidthPt, Color.White, null, emptyList(), 0)
+
+        val theme = readThemeColors(zipFile)
+        val rels = readRels(zipFile, "ppt/slides/_rels/slide$slideNum.xml.rels")
+
+        // Inherit placeholders and background from slideLayout & slideMaster
+        val placeholders = mutableMapOf<String, PlaceholderRect>()
+        var inheritedBg: Color? = null
+        val layoutTarget = rels.values.firstOrNull { it.contains("slideLayout") }?.replace("../", "ppt/")
+        if (layoutTarget != null) {
+            val layoutName = layoutTarget.substringAfterLast('/')
+            val layoutRels = readRels(zipFile, "ppt/slideLayouts/_rels/$layoutName.rels")
+            val masterTarget = layoutRels.values.firstOrNull { it.contains("slideMaster") }?.replace("../", "ppt/")
+            if (masterTarget != null) {
+                placeholders.putAll(readPlaceholders(zipFile, masterTarget))
+                inheritedBg = readBackgroundColor(zipFile, masterTarget, theme)
+            }
+            placeholders.putAll(readPlaceholders(zipFile, layoutTarget))
+            readBackgroundColor(zipFile, layoutTarget, theme)?.let { inheritedBg = it }
+        }
+
+        var bgColor = inheritedBg ?: Color(0xFFFFFFFF)
         var bgBitmap: Bitmap? = null
         val elements = mutableListOf<SlideElement>()
         var skippedMedia = 0
         var zCounter = 0
 
-        zipFile.getInputStream(slideEntry).use { stream ->
-            val p = Xml.newPullParser().apply {
-                setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-                setInput(stream, "UTF-8")
-            }
+        runCatching {
+            zipFile.getInputStream(slideEntry).use { stream ->
+                val p = Xml.newPullParser().apply {
+                    setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+                    setInput(stream, "UTF-8")
+                }
 
-            var inBg = false
-            var inSp = false
-            var inPic = false
-            var inGraphicFrame = false
-            var inSpPr = false
-            var inLn = false
-            var inTxBody = false
-            var inP = false
-            var inR = false
-            var inRPr = false
-            var inTbl = false
-            var inCell = false
+                val groupStack = ArrayList<GroupFrame>()
+                var inGrpSpPr = false
+                var gOffX = 0.0; var gOffY = 0.0; var gExtX = 0.0; var gExtY = 0.0
+                var gChOffX = 0.0; var gChOffY = 0.0; var gChExtX = 0.0; var gChExtY = 0.0
 
-            var x = 0L; var y = 0L; var cx = 0L; var cy = 0L
-            var fillColor: Color? = null
-            var borderColor: Color? = null
-            var isRounded = false
-            var isDiamond = false
-            var picRId: String? = null
+                var inBg = false
+                var inSp = false
+                var inPic = false
+                var inCxnSp = false
+                var inGraphicFrame = false
+                var inSpPr = false
+                var inLn = false
+                var inSolidFill = false
+                var inNoFill = false
+                var inTxBody = false
+                var inP = false
+                var inR = false
+                var inRPr = false
+                var inTable = false
+                var inRow = false
+                var inCell = false
 
-            val lines = mutableListOf<SlideTextLine>()
-            val curLineText = StringBuilder()
-            var curAlign = "l"
-            var curSize = 18f
-            var curBold = false
-            var curItalic = false
-            var curColor = Color(0xFF111827)
+                var phType: String? = null
+                var phIdx: String? = null
+                var x = 0L; var y = 0L; var cx = 0L; var cy = 0L
+                var flipH = false; var flipV = false
+                var hasArrowEnd = false
+                var fillColor: Color? = null
+                var borderColor: Color? = null
+                var borderWidthPt = 1f
+                var shapeKind = "rect"
+                var picRId: String? = null
 
-            var curTable = mutableListOf<List<String>>()
-            var curRow = mutableListOf<String>()
-            var curCellBuf = StringBuilder()
+                val paragraphs = mutableListOf<SlideParagraph>()
+                val curRuns = mutableListOf<SlideRun>()
+                var curAlign = "l"
+                var curBullet = ""
+                var curSize = 18f
+                var curBold = false
+                var curItalic = false
+                var curColor = Color(0xFF111827)
+                val curRunText = StringBuilder()
 
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
-                when (ev) {
-                    XmlPullParser.START_TAG -> when (p.name) {
-                        "bg" -> inBg = true
-                        "sp" -> {
-                            inSp = true; x = 0; y = 0; cx = 0; cy = 0
-                            fillColor = null; borderColor = null; isRounded = false; isDiamond = false
-                            lines.clear()
-                        }
-                        "pic" -> {
-                            inPic = true; x = 0; y = 0; cx = 0; cy = 0; picRId = null
-                        }
-                        "graphicFrame" -> {
-                            inGraphicFrame = true; x = 0; y = 0; cx = 0; cy = 0; curTable = mutableListOf()
-                        }
-                        "spPr" -> if (inSp || inPic) inSpPr = true
-                        "ln" -> if (inSpPr) inLn = true
-                        "prstGeom" -> if (inSpPr) {
-                            val prst = p.getAttributeValue(null, "prst").orEmpty()
-                            if (prst.contains("round", true)) isRounded = true
-                            if (prst.contains("diamond", true) || prst.contains("Decision", true)) isDiamond = true
-                        }
-                        "off" -> if (inSpPr || inGraphicFrame) {
-                            val vx = p.getAttributeValue(null, "x")?.toLongOrNull()
-                            val vy = p.getAttributeValue(null, "y")?.toLongOrNull()
-                            if (vx != null && vy != null && cx == 0L) { x = vx; y = vy }
-                        }
-                        "ext" -> if (inSpPr || inGraphicFrame) {
-                            val vcx = p.getAttributeValue(null, "cx")?.toLongOrNull()
-                            val vcy = p.getAttributeValue(null, "cy")?.toLongOrNull()
-                            if (vcx != null && vcy != null && cx == 0L) { cx = vcx; cy = vcy }
-                        }
-                        "srgbClr" -> {
-                            val hex = p.getAttributeValue(null, "val").orEmpty()
-                            parseHexColor(hex)?.let { col ->
-                                when {
-                                    inBg -> bgColor = col
-                                    inRPr -> curColor = col
-                                    inLn -> borderColor = col
-                                    inSpPr -> fillColor = col
+                val curTable = mutableListOf<List<String>>()
+                val curRowCells = mutableListOf<String>()
+                val curCellText = StringBuilder()
+
+                fun resetShapeState() {
+                    phType = null; phIdx = null
+                    x = 0L; y = 0L; cx = 0L; cy = 0L
+                    flipH = false; flipV = false; hasArrowEnd = false
+                    fillColor = null; borderColor = null; borderWidthPt = 1f
+                    shapeKind = "rect"; picRId = null
+                    paragraphs.clear(); curRuns.clear()
+                    inSpPr = false; inLn = false; inSolidFill = false; inNoFill = false; inTxBody = false
+                }
+
+                fun resolveColor(tag: String, value: String?): Color? {
+                    if (value.isNullOrBlank()) return null
+                    return if (tag == "srgbClr") parseHexColor(value) else theme[value]
+                }
+
+                var ev = p.eventType
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    when (ev) {
+                        XmlPullParser.START_TAG -> when (p.name) {
+                            "bg" -> inBg = true
+                            "grpSp" -> {
+                                // Push placeholder frame; updated when grpSpPr ends
+                                groupStack.add(GroupFrame(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0))
+                            }
+                            "grpSpPr" -> {
+                                inGrpSpPr = true
+                                gOffX = 0.0; gOffY = 0.0; gExtX = 1.0; gExtY = 1.0
+                                gChOffX = 0.0; gChOffY = 0.0; gChExtX = 1.0; gChExtY = 1.0
+                            }
+                            "sp" -> { inSp = true; resetShapeState() }
+                            "pic" -> { inPic = true; resetShapeState() }
+                            "cxnSp" -> { inCxnSp = true; resetShapeState() }
+                            "graphicFrame" -> { inGraphicFrame = true; resetShapeState(); curTable.clear() }
+                            "ph" -> if (inSp) {
+                                phType = p.getAttributeValue(null, "type")
+                                phIdx = p.getAttributeValue(null, "idx")
+                            }
+                            "spPr" -> if (inSp || inPic || inCxnSp) inSpPr = true
+                            "xfrm" -> if (inSpPr) {
+                                if (p.getAttributeValue(null, "flipH") == "1") flipH = true
+                                if (p.getAttributeValue(null, "flipV") == "1") flipV = true
+                            }
+                            "off" -> {
+                                val vx = p.getAttributeValue(null, "x")?.toLongOrNull()
+                                val vy = p.getAttributeValue(null, "y")?.toLongOrNull()
+                                if (vx != null && vy != null) {
+                                    if (inGrpSpPr) { gOffX = vx.toDouble(); gOffY = vy.toDouble() }
+                                    else if ((inSpPr || inGraphicFrame) && cx == 0L) { x = vx; y = vy }
                                 }
                             }
-                        }
-                        "txBody" -> if (inSp) inTxBody = true
-                        "tbl" -> if (inGraphicFrame) { inTbl = true; curTable = mutableListOf() }
-                        "tr" -> if (inTbl) curRow = mutableListOf()
-                        "tc" -> if (inTbl) { inCell = true; curCellBuf = StringBuilder() }
-                        "p" -> if (inTxBody || inCell) {
-                            inP = true; curLineText.setLength(0)
-                            curAlign = "l"; curSize = 16f; curBold = false; curItalic = false; curColor = Color(0xFF111827)
-                        }
-                        "pPr" -> if (inP) {
-                            p.getAttributeValue(null, "algn")?.let { curAlign = it }
-                        }
-                        "r" -> if (inP) inR = true
-                        "rPr" -> if (inR) {
-                            inRPr = true
-                            p.getAttributeValue(null, "sz")?.toFloatOrNull()?.let { curSize = (it / 100f).coerceIn(8f, 48f) }
-                            if (p.getAttributeValue(null, "b") == "1") curBold = true
-                            if (p.getAttributeValue(null, "i") == "1") curItalic = true
-                        }
-                        "t" -> if (inP) {
-                            val clean = cleanPptText(p.nextText())
-                            if (inCell) curCellBuf.append(clean) else curLineText.append(clean)
-                        }
-                        "blip" -> {
-                            val rId = p.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed")
-                                ?: p.getAttributeValue(null, "embed")
-                            if (inBg && rId != null) {
-                                val target = rels[rId]?.replace("../", "ppt/")
-                                if (target != null) {
-                                    zipFile.getEntry(target)?.let { bgBitmap = decodeScaledBitmap(zipFile, it, 1080) }
+                            "ext" -> {
+                                val vcx = p.getAttributeValue(null, "cx")?.toLongOrNull()
+                                val vcy = p.getAttributeValue(null, "cy")?.toLongOrNull()
+                                if (vcx != null && vcy != null) {
+                                    if (inGrpSpPr) { gExtX = vcx.toDouble(); gExtY = vcy.toDouble() }
+                                    else if ((inSpPr || inGraphicFrame) && cx == 0L) { cx = vcx; cy = vcy }
                                 }
-                            } else if (inPic && rId != null) {
-                                picRId = rId
                             }
-                        }
-                    }
-                    XmlPullParser.END_TAG -> when (p.name) {
-                        "bg" -> inBg = false
-                        "ln" -> inLn = false
-                        "spPr" -> inSpPr = false
-                        "rPr" -> inRPr = false
-                        "r" -> inR = false
-                        "p" -> if (inP) {
-                            val txt = curLineText.toString().trim()
-                            if (txt.isNotEmpty() && !inCell) {
-                                lines.add(SlideTextLine(txt, curSize, curBold, curItalic, curColor, curAlign))
-                            } else if (inCell && curCellBuf.isNotEmpty()) {
-                                curCellBuf.append(" ")
+                            "chOff" -> if (inGrpSpPr) {
+                                gChOffX = p.getAttributeValue(null, "x")?.toDoubleOrNull() ?: 0.0
+                                gChOffY = p.getAttributeValue(null, "y")?.toDoubleOrNull() ?: 0.0
                             }
-                            inP = false
-                        }
-                        "tc" -> if (inTbl && inCell) { curRow.add(curCellBuf.toString().trim()); inCell = false }
-                        "tr" -> if (inTbl && curRow.isNotEmpty()) curTable.add(curRow.toList())
-                        "tbl" -> inTbl = false
-                        "txBody" -> inTxBody = false
-                        "sp" -> {
-                            if (inSp && cx > 0L && cy > 0L && (lines.isNotEmpty() || fillColor != null || borderColor != null)) {
-                                elements.add(
-                                    SlideElement(
-                                        xFrac = (x.toFloat() / slideW).coerceIn(0f, 0.98f),
-                                        yFrac = (y.toFloat() / slideH).coerceIn(0f, 0.98f),
-                                        wFrac = (cx.toFloat() / slideW).coerceIn(0.03f, 1f),
-                                        hFrac = (cy.toFloat() / slideH).coerceIn(0.03f, 1f),
-                                        bgColor = fillColor,
-                                        borderColor = borderColor,
-                                        isRounded = isRounded,
-                                        isDiamond = isDiamond,
-                                        textLines = lines.toList(),
-                                        zOrder = zCounter++
-                                    )
-                                )
+                            "chExt" -> if (inGrpSpPr) {
+                                gChExtX = p.getAttributeValue(null, "cx")?.toDoubleOrNull() ?: 1.0
+                                gChExtY = p.getAttributeValue(null, "cy")?.toDoubleOrNull() ?: 1.0
                             }
-                            inSp = false
-                        }
-                        "pic" -> {
-                            if (inPic && picRId != null && cx > 0L && cy > 0L) {
-                                val target = rels[picRId]?.replace("../", "ppt/")
-                                if (target != null) {
-                                    val ext = target.substringAfterLast('.', "").lowercase()
-                                    if (ext in imageExts) {
-                                        val entry = zipFile.getEntry(target)
-                                        if (entry != null && entry.size <= 20 * 1024 * 1024) {
-                                            decodeScaledBitmap(zipFile, entry, 960)?.let { bmp ->
-                                                elements.add(
-                                                    SlideElement(
-                                                        xFrac = (x.toFloat() / slideW).coerceIn(0f, 0.98f),
-                                                        yFrac = (y.toFloat() / slideH).coerceIn(0f, 0.98f),
-                                                        wFrac = (cx.toFloat() / slideW).coerceIn(0.03f, 1f),
-                                                        hFrac = (cy.toFloat() / slideH).coerceIn(0.03f, 1f),
-                                                        bitmap = bmp,
-                                                        zOrder = zCounter++
-                                                    )
-                                                )
-                                            }
-                                        }
-                                    } else if (ext in mediaExts) {
-                                        skippedMedia++
+                            "prstGeom" -> if (inSpPr) {
+                                val prst = p.getAttributeValue(null, "prst") ?: "rect"
+                                shapeKind = when {
+                                    prst.contains("round", ignoreCase = true) -> "roundRect"
+                                    prst.contains("diamond", ignoreCase = true) || prst.contains("flowChartDecision", ignoreCase = true) -> "diamond"
+                                    prst.contains("ellipse", ignoreCase = true) || prst.contains("oval", ignoreCase = true) -> "oval"
+                                    prst.contains("Arrow", ignoreCase = true) -> "arrow"
+                                    else -> "rect"
+                                }
+                            }
+                            "ln" -> if (inSpPr) {
+                                inLn = true
+                                p.getAttributeValue(null, "w")?.toFloatOrNull()?.let {
+                                    borderWidthPt = (it / 12700f).coerceIn(0.6f, 6f)
+                                }
+                            }
+                            "tailEnd", "headEnd" -> if (inLn) {
+                                val type = p.getAttributeValue(null, "type")
+                                if (type != null && type != "none") hasArrowEnd = true
+                            }
+                            "solidFill" -> { inSolidFill = true; inNoFill = false }
+                            "noFill" -> {
+                                inNoFill = true
+                                if (inSpPr && !inLn && !inRPr) fillColor = null
+                            }
+                            "srgbClr", "schemeClr" -> {
+                                val c = resolveColor(p.name, p.getAttributeValue(null, "val"))
+                                if (c != null) {
+                                    when {
+                                        inRPr && inSolidFill -> curColor = c
+                                        inLn && inSolidFill -> borderColor = c
+                                        inSpPr && inSolidFill && !inLn && !inNoFill -> fillColor = c
+                                        inBg && inSolidFill -> bgColor = c
                                     }
                                 }
                             }
-                            inPic = false
-                        }
-                        "graphicFrame" -> {
-                            if (inGraphicFrame && curTable.isNotEmpty() && cx > 0L && cy > 0L) {
-                                elements.add(
-                                    SlideElement(
-                                        xFrac = (x.toFloat() / slideW).coerceIn(0f, 0.95f),
-                                        yFrac = (y.toFloat() / slideH).coerceIn(0f, 0.95f),
-                                        wFrac = (cx.toFloat() / slideW).coerceIn(0.1f, 1f),
-                                        hFrac = (cy.toFloat() / slideH).coerceIn(0.08f, 1f),
-                                        tableRows = curTable.toList(),
-                                        zOrder = zCounter++
-                                    )
-                                )
+                            "blip" -> {
+                                val embedId = p.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed")
+                                    ?: (0 until p.attributeCount).firstOrNull { p.getAttributeName(it) == "embed" }?.let { p.getAttributeValue(it) }
+                                if (inPic && embedId != null) {
+                                    picRId = embedId
+                                } else if (inBg && embedId != null) {
+                                    val target = rels[embedId]?.replace("../", "ppt/")
+                                    if (target != null) {
+                                        zipFile.getEntry(target)?.let { bgBitmap = decodeScaledBitmap(zipFile, it, 1280) }
+                                    }
+                                }
                             }
-                            inGraphicFrame = false
+                            "txBody" -> if (inSp) inTxBody = true
+                            "p" -> if (inTxBody || inCell) {
+                                inP = true; curRuns.clear(); curAlign = "l"; curBullet = ""
+                            }
+                            "pPr" -> if (inP) {
+                                p.getAttributeValue(null, "algn")?.let { curAlign = it }
+                            }
+                            "buChar" -> if (inP) {
+                                val ch = p.getAttributeValue(null, "char") ?: "•"
+                                curBullet = if (ch.isNotEmpty() && ch[0].code in 0xF000..0xF8FF) "• " else "$ch "
+                            }
+                            "buAutoNum" -> if (inP) { curBullet = "• " }
+                            "buNone" -> if (inP) { curBullet = "" }
+                            "r" -> if (inP) {
+                                inR = true; curRunText.setLength(0)
+                                val phRect = phIdx?.let { placeholders["idx:$it"] } ?: phType?.let { placeholders["type:$it"] }
+                                curSize = phRect?.defaultFontPt ?: if (phType == "title" || phType == "ctrTitle") 32f else 18f
+                                curBold = (phType == "title" || phType == "ctrTitle")
+                                curItalic = false
+                                curColor = theme["tx1"] ?: Color(0xFF111827)
+                            }
+                            "rPr" -> if (inR) {
+                                inRPr = true
+                                p.getAttributeValue(null, "sz")?.toFloatOrNull()?.let { curSize = (it / 100f).coerceIn(6f, 72f) }
+                                p.getAttributeValue(null, "b")?.let { curBold = it == "1" }
+                                p.getAttributeValue(null, "i")?.let { curItalic = it == "1" }
+                            }
+                            "br" -> if (inP) { curRuns.add(SlideRun("\n", curSize, curBold, curItalic, curColor)) }
+                            "tbl" -> if (inGraphicFrame) inTable = true
+                            "tr" -> if (inTable) { inRow = true; curRowCells.clear() }
+                            "tc" -> if (inRow) { inCell = true; curCellText.setLength(0) }
+                        }
+
+                        XmlPullParser.TEXT -> {
+                            val txt = p.text
+                            if (!txt.isNullOrEmpty()) {
+                                if (inR && inTxBody) curRunText.append(cleanPua(txt))
+                                else if (inCell) curCellText.append(cleanPua(txt))
+                            }
+                        }
+
+                        XmlPullParser.END_TAG -> when (p.name) {
+                            "bg" -> inBg = false
+                            "grpSpPr" -> {
+                                if (inGrpSpPr && groupStack.isNotEmpty()) {
+                                    groupStack[groupStack.lastIndex] = GroupFrame(
+                                        gOffX, gOffY,
+                                        if (gExtX > 0.0) gExtX else 1.0,
+                                        if (gExtY > 0.0) gExtY else 1.0,
+                                        gChOffX, gChOffY,
+                                        if (gChExtX > 0.0) gChExtX else gExtX.coerceAtLeast(1.0),
+                                        if (gChExtY > 0.0) gChExtY else gExtY.coerceAtLeast(1.0)
+                                    )
+                                }
+                                inGrpSpPr = false
+                            }
+                            "grpSp" -> if (groupStack.isNotEmpty()) groupStack.removeAt(groupStack.lastIndex)
+                            "spPr" -> inSpPr = false
+                            "ln" -> inLn = false
+                            "solidFill" -> inSolidFill = false
+                            "rPr" -> inRPr = false
+                            "r" -> {
+                                if (inR && curRunText.isNotEmpty()) {
+                                    curRuns.add(SlideRun(curRunText.toString(), curSize, curBold, curItalic, curColor))
+                                }
+                                inR = false
+                            }
+                            "p" -> {
+                                if (inP && inTxBody && curRuns.isNotEmpty()) {
+                                    val combined = curRuns.joinToString("") { it.text }.trim()
+                                    if (combined.isNotEmpty()) {
+                                        paragraphs.add(SlideParagraph(curRuns.toList(), curAlign, curBullet))
+                                    }
+                                }
+                                inP = false
+                            }
+                            "txBody" -> inTxBody = false
+                            "tc" -> { curRowCells.add(curCellText.toString().trim()); inCell = false }
+                            "tr" -> { if (curRowCells.any { it.isNotBlank() }) curTable.add(curRowCells.toList()); inRow = false }
+                            "tbl" -> inTable = false
+                            "sp" -> {
+                                if (inSp) {
+                                    if (cx == 0L || cy == 0L) {
+                                        val ph = phIdx?.let { placeholders["idx:$it"] } ?: phType?.let { placeholders["type:$it"] }
+                                        if (ph != null) { x = ph.x; y = ph.y; cx = ph.cx; cy = ph.cy }
+                                    }
+                                    if (cx > 0L && cy > 0L && (paragraphs.isNotEmpty() || fillColor != null || borderColor != null)) {
+                                        val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
+                                        elements.add(
+                                            SlideElement(
+                                                xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.99f),
+                                                yFrac = (m[1] / slideH).toFloat().coerceIn(0f, 0.99f),
+                                                wFrac = (m[2] / slideW).toFloat().coerceIn(0.015f, 1f),
+                                                hFrac = (m[3] / slideH).toFloat().coerceIn(0.015f, 1f),
+                                                bgColor = fillColor,
+                                                borderColor = borderColor,
+                                                borderWidthPt = borderWidthPt,
+                                                shapeKind = shapeKind,
+                                                paragraphs = paragraphs.toList(),
+                                                zOrder = zCounter++
+                                            )
+                                        )
+                                    }
+                                }
+                                inSp = false
+                            }
+                            "cxnSp" -> {
+                                if (inCxnSp && (cx > 0L || cy > 0L)) {
+                                    val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
+                                    elements.add(
+                                        SlideElement(
+                                            xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.99f),
+                                            yFrac = (m[1] / slideH).toFloat().coerceIn(0f, 0.99f),
+                                            wFrac = (m[2] / slideW).toFloat().coerceIn(0.004f, 1f),
+                                            hFrac = (m[3] / slideH).toFloat().coerceIn(0.004f, 1f),
+                                            borderColor = borderColor ?: Color(0xFF1E293B),
+                                            borderWidthPt = borderWidthPt.coerceAtLeast(1.2f),
+                                            isConnector = true,
+                                            flipH = flipH,
+                                            flipV = flipV,
+                                            hasArrowEnd = hasArrowEnd,
+                                            zOrder = zCounter++
+                                        )
+                                    )
+                                }
+                                inCxnSp = false
+                            }
+                            "pic" -> {
+                                if (inPic && picRId != null && cx > 0L && cy > 0L) {
+                                    val target = rels[picRId]?.replace("../", "ppt/")
+                                    if (target != null) {
+                                        val ext = target.substringAfterLast('.', "").lowercase()
+                                        if (ext in imageExts) {
+                                            val entry = zipFile.getEntry(target)
+                                            if (entry != null && entry.size <= 25 * 1024 * 1024) {
+                                                decodeScaledBitmap(zipFile, entry, 1440)?.let { bmp ->
+                                                    val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
+                                                    elements.add(
+                                                        SlideElement(
+                                                            xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.99f),
+                                                            yFrac = (m[1] / slideH).toFloat().coerceIn(0f, 0.99f),
+                                                            wFrac = (m[2] / slideW).toFloat().coerceIn(0.02f, 1f),
+                                                            hFrac = (m[3] / slideH).toFloat().coerceIn(0.02f, 1f),
+                                                            bitmap = bmp,
+                                                            zOrder = zCounter++
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        } else if (ext in mediaExts) {
+                                            skippedMedia++
+                                        }
+                                    }
+                                }
+                                inPic = false
+                            }
+                            "graphicFrame" -> {
+                                if (inGraphicFrame && curTable.isNotEmpty() && cx > 0L && cy > 0L) {
+                                    val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
+                                    elements.add(
+                                        SlideElement(
+                                            xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.98f),
+                                            yFrac = (m[1] / slideH).toFloat().coerceIn(0f, 0.98f),
+                                            wFrac = (m[2] / slideW).toFloat().coerceIn(0.08f, 1f),
+                                            hFrac = (m[3] / slideH).toFloat().coerceIn(0.06f, 1f),
+                                            tableRows = curTable.toList(),
+                                            zOrder = zCounter++
+                                        )
+                                    )
+                                }
+                                inGraphicFrame = false
+                            }
                         }
                     }
+                    ev = p.next()
                 }
-                ev = p.next()
             }
         }
 
-        return PositionedSlide(slideNum, ratio, bgColor, bgBitmap, elements, skippedMedia)
+        return PositionedSlide(slideNum, ratio, slideWidthPt, bgColor, bgBitmap, elements.sortedBy { it.zOrder }, skippedMedia)
     }
 
-    private fun cleanPptText(raw: String): String {
-        val sb = StringBuilder(raw.length)
-        for (ch in raw) {
-            when {
-                ch.code in 0xF000..0xF8FF -> sb.append("• ")
-                ch == '\u000B' -> sb.append('\n')
-                else -> sb.append(ch)
-            }
+    private fun cleanPua(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            if (ch.code in 0xF000..0xF8FF) sb.append("• ")
+            else if (ch.code >= 32 || ch == '\t') sb.append(ch)
         }
         return sb.toString()
     }
 
-    private fun parseHexColor(hex: String): Color? {
-        if (hex.length != 6) return null
+    private fun parseHexColor(hex: String?): Color? {
+        if (hex == null || hex.length != 6) return null
         return runCatching { Color(android.graphics.Color.parseColor("#$hex")) }.getOrNull()
-    }
-
-    private fun parseRels(bytes: ByteArray): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        val p = Xml.newPullParser().apply {
-            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            setInput(ByteArrayInputStream(bytes), "UTF-8")
-        }
-        var ev = p.eventType
-        while (ev != XmlPullParser.END_DOCUMENT) {
-            if (ev == XmlPullParser.START_TAG && p.name == "Relationship") {
-                val id = p.getAttributeValue(null, "Id")
-                val t = p.getAttributeValue(null, "Target")
-                if (id != null && t != null) map[id] = t
-            }
-            ev = p.next()
-        }
-        return map
     }
 
     fun decodeScaledBitmap(zipFile: ZipFile, entry: ZipEntry, maxDim: Int): Bitmap? {
@@ -333,7 +662,7 @@ object PptxCanvasEngine {
             while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) sample *= 2
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             zipFile.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, decodeOpts) }
         }.getOrNull()
