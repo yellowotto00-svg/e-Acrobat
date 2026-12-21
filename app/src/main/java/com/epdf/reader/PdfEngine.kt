@@ -127,17 +127,20 @@ class PdfEngine(val file: File) : Closeable {
         val pageH = box.height.coerceAtLeast(1f)
         var currentLine = 0
 
+        fun isSpace(u: String): Boolean =
+            u.isEmpty() || u.all { ch -> ch.isWhitespace() || ch == '\u00A0' || ch == '\u200B' }
+
         val stripper = object : PDFTextStripper() {
             override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
                 if (textPositions.isEmpty()) return
                 var i = 0
                 while (i < textPositions.size) {
-                    while (i < textPositions.size && textPositions[i].unicode.isBlank()) i++
+                    while (i < textPositions.size && isSpace(textPositions[i].unicode)) i++
                     if (i >= textPositions.size) break
                     val sb = StringBuilder()
                     var minX = Float.MAX_VALUE; var maxX = Float.MIN_VALUE
                     var minY = Float.MAX_VALUE; var maxY = Float.MIN_VALUE
-                    while (i < textPositions.size && !textPositions[i].unicode.isBlank()) {
+                    while (i < textPositions.size && !isSpace(textPositions[i].unicode)) {
                         val tp = textPositions[i]
                         sb.append(tp.unicode)
                         val tx = tp.xDirAdj
@@ -172,6 +175,31 @@ class PdfEngine(val file: File) : Closeable {
         stripper.startPage = targetPage
         stripper.endPage = targetPage
         stripper.getText(doc)
+
+        if (result.size >= 12) {
+            val left = result.filter { it.xFrac + it.wFrac <= 0.515f }
+            val right = result.filter { it.xFrac >= 0.485f }
+            val crossing = result.count { it.xFrac + it.wFrac > 0.515f && it.xFrac < 0.485f }
+            if (left.size >= 5 && right.size >= 5 && (crossing.toFloat() / result.size) < 0.18f) {
+                val middle = result.filter { it.xFrac + it.wFrac > 0.515f && it.xFrac < 0.485f }
+                fun sortColumn(words: List<PdfWordBox>): List<PdfWordBox> =
+                    words.sortedWith(compareBy<PdfWordBox> { it.yFrac }.thenBy { it.xFrac })
+
+                val ordered = sortColumn(left) + sortColumn(right) + sortColumn(middle)
+                val reindexed = mutableListOf<PdfWordBox>()
+                var lineIdx = 0
+                var prevY = Float.NaN
+                for (w in ordered) {
+                    if (!prevY.isNaN() && kotlin.math.abs(w.yFrac - prevY) > 0.012f) {
+                        lineIdx++
+                    }
+                    reindexed.add(w.copy(lineIndex = lineIdx))
+                    prevY = w.yFrac
+                }
+                return reindexed
+            }
+        }
+
         return result
     }
 
