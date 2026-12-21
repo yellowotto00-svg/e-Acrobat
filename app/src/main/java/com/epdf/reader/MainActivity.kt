@@ -57,7 +57,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -81,6 +84,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -450,11 +455,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                             RecentDoc(out.absolutePath, out.name, DocType.PDF, out.length(), System.currentTimeMillis()) to "Sunum PDF olarak Downloads/ePDF klasörüne kaydedildi."
                         }
                         ConverterAction.EXCEL_TO_PDF -> {
-                            val wb = ExcelEngine.parse(srcFile, src.name)
-                            val lines = wb.sheets.flatMap { s ->
-                                listOf("=== ${s.name} ===") + s.rows.map { r -> r.joinToString("  |  ") { it.text } }
-                            }
-                            val out = DocumentConverters.textToPdf(base, lines, File(outDir, "${base}.pdf"))
+                            val out = DocumentConverters.excelToPdf(srcFile, src.name, File(outDir, "${base}.pdf"))
                             DocumentConverters.saveFileToDownloads(context, out, "application/pdf")
                             RecentDoc(out.absolutePath, out.name, DocType.PDF, out.length(), System.currentTimeMillis()) to "Excel tablosu PDF olarak Downloads/ePDF klasörüne kaydedildi."
                         }
@@ -969,9 +970,8 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
     var showJumpDialog by remember { mutableStateOf(false) }
     val renderMutex = remember { Mutex() }
 
-    var textSelectPage by remember { mutableStateOf<Int?>(null) }
-    var pageTextContent by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
+    val wordCache = remember(file.absolutePath) { LruCache<Int, List<PdfWordBox>>(24) }
 
     val pageCache = remember(file.absolutePath) {
         object : LruCache<Int, Bitmap>(40 * 1024) {
@@ -999,14 +999,18 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
         ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
     }
 
-    fun openTextSelect(targetPage: Int) {
+    fun copyActivePageText(targetPage: Int) {
         val safePage = targetPage.coerceIn(1, maxOf(1, pageCount))
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        textSelectPage = safePage
-        pageTextContent = null
         scope.launch {
-            pageTextContent = withContext(Dispatchers.IO) {
+            val txt = withContext(Dispatchers.IO) {
                 runCatching { DocumentConverters.extractPdfPageText(file, safePage) }.getOrDefault("")
+            }
+            if (txt.isNotBlank()) {
+                clipboard.setText(AnnotatedString(txt))
+                copiedNotice = "Sayfa $safePage metni panoya kopyalandı"
+            } else {
+                copiedNotice = "Bu sayfada seçilebilir metin bulunamadı"
             }
         }
     }
@@ -1023,7 +1027,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
                 actions = {
-                    IconButton(onClick = { openTextSelect(currentPage) }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metin Seç", tint = BrandTeal) }
+                    IconButton(onClick = { copyActivePageText(currentPage) }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metin Seç", tint = BrandTeal) }
                     IconButton(onClick = { nightReading = !nightReading }) {
                         Icon(if (nightReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Gece Modu")
                     }
@@ -1089,11 +1093,11 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                                 targetWidthPx = (screenWidthPx * 2.0f).toInt().coerceIn(1080, 2200),
                                 renderMutex = renderMutex,
                                 cache = pageCache,
+                                wordCache = wordCache,
                                 colorFilter = if (nightReading) ColorFilter.colorMatrix(invertMatrix) else null,
                                 onDoubleTapZoom = {
                                     if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.3f }
-                                },
-                                onLongPress = { pIdx -> openTextSelect(pIdx + 1) }
+                                }
                             )
                         }
                     }
@@ -1144,44 +1148,6 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                 }
             }
 
-            val selPage = textSelectPage
-            if (selPage != null) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color.White) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Surface(color = Color(0xFFF8FAFC), shadowElevation = 2.dp) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("Sayfa $selPage — Seç & Kopyala", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = InkDark, modifier = Modifier.weight(1f))
-                                TextButton(
-                                    onClick = {
-                                        val txt = pageTextContent.orEmpty()
-                                        if (txt.isNotBlank()) {
-                                            clipboard.setText(AnnotatedString(txt))
-                                            copiedNotice = "Sayfa $selPage metni panoya kopyalandı"
-                                        }
-                                    }
-                                ) { Text("Tümünü Kopyala", color = BrandTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                                Button(
-                                    onClick = { textSelectPage = null; pageTextContent = null },
-                                    colors = ButtonDefaults.buttonColors(containerColor = BrandTeal),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) { Text("PDF'e Dön", color = Color.White, fontSize = 12.sp) }
-                            }
-                        }
-                        val content = pageTextContent
-                        when {
-                            content == null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BrandTeal) }
-                            content.isBlank() -> Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text("Bu sayfada seçilebilir metin bulunamadı.", color = TextSlate) }
-                            else -> SelectionContainer(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
-                                Text(text = content, fontSize = 15.5.sp, lineHeight = 24.sp, color = InkDark)
-                            }
-                        }
-                    }
-                }
-            }
         }
         }
     
@@ -1211,12 +1177,21 @@ private fun PdfPageCard(
     targetWidthPx: Int,
     renderMutex: Mutex,
     cache: LruCache<Int, Bitmap>,
+    wordCache: LruCache<Int, List<PdfWordBox>>,
     colorFilter: ColorFilter?,
-    onLongPress: (pageIndex: Int) -> Unit,
     onDoubleTapZoom: () -> Unit
 ) {
     var bitmap by remember(pageIndex) { mutableStateOf(cache.get(pageIndex)) }
+    var pageWords by remember(pageIndex) { mutableStateOf(wordCache.get(pageIndex) ?: emptyList()) }
     LaunchedEffect(pageIndex) {
+        if (pageWords.isEmpty()) {
+            launch {
+                val words = withContext(Dispatchers.IO) {
+                    wordCache.get(pageIndex) ?: runCatching { DocumentConverters.extractPdfPageWords(file, pageIndex + 1) }.getOrDefault(emptyList()).also { wordCache.put(pageIndex, it) }
+                }
+                pageWords = words
+            }
+        }
         if (bitmap == null) {
             bitmap = withContext(Dispatchers.IO) {
                 cache.get(pageIndex) ?: renderMutex.withLock {
@@ -1242,8 +1217,7 @@ private fun PdfPageCard(
                     .fillMaxWidth()
                     .pointerInput(pageIndex) {
                         detectTapGestures(
-                            onDoubleTap = { onDoubleTapZoom() },
-                            onLongPress = { onLongPress(pageIndex) }
+                            onDoubleTap = { onDoubleTapZoom() }
                         )
                     }
             ) {
@@ -1254,6 +1228,49 @@ private fun PdfPageCard(
                     colorFilter = colorFilter,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (pageWords.isNotEmpty()) {
+                    val density = LocalDensity.current
+                    val lines = remember(pageWords) {
+                        pageWords.groupBy { it.lineIndex }.values.map { grp ->
+                            val sorted = grp.sortedBy { it.xFrac }
+                            val minX = sorted.minOf { it.xFrac }
+                            val minY = sorted.minOf { it.yFrac }
+                            val maxX = sorted.maxOf { it.xFrac + it.wFrac }
+                            val maxY = sorted.maxOf { it.yFrac + it.hFrac }
+                            Triple(
+                                sorted.joinToString(" ") { it.text },
+                                floatArrayOf(minX, minY, (maxX - minX).coerceAtLeast(0.02f), (maxY - minY).coerceAtLeast(0.012f)),
+                                sorted.first().lineIndex
+                            )
+                        }.sortedBy { it.second[1] }
+                    }
+                    val selectionColors = remember {
+                        TextSelectionColors(
+                            handleColor = Color(0xFF2563EB),
+                            backgroundColor = Color(0x553B82F6)
+                        )
+                    }
+                    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                        SelectionContainer(modifier = Modifier.matchParentSize()) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                lines.forEach { (lineText, rect, _) ->
+                                    Text(
+                                        text = lineText,
+                                        color = Color.Transparent,
+                                        fontSize = with(density) { (maxHeight.value * rect[3] * 0.88f).coerceIn(5f, 34f).dp.toSp() },
+                                        lineHeight = with(density) { (maxHeight.value * rect[3] * 1.02f).coerceIn(6f, 38f).dp.toSp() },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        modifier = Modifier
+                                            .offset(x = maxWidth * rect[0], y = maxHeight * rect[1])
+                                            .widthIn(min = maxWidth * rect[2])
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 
             }
         } else {
