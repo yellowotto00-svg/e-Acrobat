@@ -87,7 +87,7 @@ private data class RawSmartArtShape(
 )
 
 object PptxCanvasEngine {
-    private val imageExts = setOf("png", "jpg", "jpeg", "webp", "bmp")
+    private val imageExts = setOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "jfif", "heic", "heif")
     private val mediaExts = setOf("mp4", "mov", "avi", "wmv", "m4v", "mp3", "wav", "m4a", "bin")
     private val diagramDataRegex = Regex("""diagrams/data(\d+)\.xml""", RegexOption.IGNORE_CASE)
 
@@ -198,7 +198,7 @@ object PptxCanvasEngine {
                 while (ev != XmlPullParser.END_DOCUMENT) {
                     when (ev) {
                         XmlPullParser.START_TAG -> when (p.name) {
-                            "sp" -> { inSp = true; phType = null; phIdx = null; x = 0; y = 0; cx = 0; cy = 0; defSz = null }
+                            "sp", "pic" -> { inSp = true; phType = null; phIdx = null; x = 0; y = 0; cx = 0; cy = 0; defSz = null }
                             "ph" -> if (inSp) {
                                 phType = p.getAttributeValue(null, "type")
                                 phIdx = p.getAttributeValue(null, "idx")
@@ -215,7 +215,7 @@ object PptxCanvasEngine {
                                 defSz = p.getAttributeValue(null, "sz")?.toFloatOrNull()?.div(100f)
                             }
                         }
-                        XmlPullParser.END_TAG -> if (p.name == "sp" && inSp) {
+                        XmlPullParser.END_TAG -> if ((p.name == "sp" || p.name == "pic") && inSp) {
                             if (cx > 0L && cy > 0L) {
                                 val rect = PlaceholderRect(x, y, cx, cy, defSz)
                                 if (!phIdx.isNullOrBlank()) result["idx:$phIdx"] = rect
@@ -461,7 +461,7 @@ object PptxCanvasEngine {
 
                 var fallbackDepth = 0
                 var inChoice = false
-                var choiceHasPicOrSp = false
+                var choiceHasPicOrSp = false; var elementsBeforeChoice = 0
                 var allowFallback = false
                 var inBg = false
                 var inSp = false
@@ -500,7 +500,7 @@ object PptxCanvasEngine {
                 var shapeKind = "rect"
                 var picRId: String? = null
 
-                var curFontScale = 1f
+                var curFontScale = 1f; var curRunFont = ""
                 var shapeDefSize: Float? = null
                 var shapeDefBold: Boolean? = null
                 var shapeDefItalic: Boolean? = null
@@ -579,8 +579,8 @@ object PptxCanvasEngine {
                 var ev = p.eventType
                 while (ev != XmlPullParser.END_DOCUMENT) {
                     if (ev == XmlPullParser.START_TAG && p.name == "AlternateContent") { choiceHasPicOrSp = false; allowFallback = false; ev = p.next(); continue }
-                    if (ev == XmlPullParser.START_TAG && p.name == "Choice") { inChoice = true; choiceHasPicOrSp = false; ev = p.next(); continue }
-                    if (ev == XmlPullParser.END_TAG && p.name == "Choice") { inChoice = false; ev = p.next(); continue }
+                    if (ev == XmlPullParser.START_TAG && p.name == "Choice") { inChoice = true; choiceHasPicOrSp = false; elementsBeforeChoice = elements.size; ev = p.next(); continue }
+                    if (ev == XmlPullParser.END_TAG && p.name == "Choice") { inChoice = false; choiceHasPicOrSp = (elements.size > elementsBeforeChoice); ev = p.next(); continue }
                     if (ev == XmlPullParser.START_TAG && p.name == "Fallback") { if (fallbackDepth == 0 && !choiceHasPicOrSp) allowFallback = true
                         fallbackDepth++
                         ev = p.next()
@@ -591,7 +591,7 @@ object PptxCanvasEngine {
                         ev = p.next()
                         continue
                     }
-                    if (ev == XmlPullParser.START_TAG && inChoice && (p.name == "pic" || p.name == "sp")) choiceHasPicOrSp = true
+                    // choiceHasPicOrSp is determined on END_TAG of Choice
                     if (fallbackDepth > 0 && !allowFallback) {
                         ev = p.next()
                         continue
@@ -612,7 +612,7 @@ object PptxCanvasEngine {
                             "pic" -> { inPic = true; resetShapeState() }
                             "cxnSp" -> { inCxnSp = true; resetShapeState() }
                             "graphicFrame" -> { inGraphicFrame = true; resetShapeState(); curTable.clear() }
-                            "ph" -> if (inSp) {
+                            "ph" -> if (inSp || inPic) {
                                 phType = p.getAttributeValue(null, "type")
                                 phIdx = p.getAttributeValue(null, "idx")
                             }
@@ -746,7 +746,7 @@ object PptxCanvasEngine {
                             "buAutoNum" -> if (inP) { curBullet = "• " }
                             "buNone" -> if (inP) { curBullet = "" }
                             "r" -> if (inP) {
-                                inR = true; curRunText.setLength(0)
+                                inR = true; curRunText.setLength(0); curRunFont = ""
                                 val phRect = phIdx?.let { placeholders["idx:$it"] } ?: phType?.let { placeholders["type:$it"] }
                                 curSize = pDefSize ?: shapeDefSize ?: phRect?.defaultFontPt ?: if (phType == "title" || phType == "ctrTitle") 32f else 18f
                                 curBold = pDefBold ?: shapeDefBold ?: (phType == "title" || phType == "ctrTitle")
@@ -762,7 +762,7 @@ object PptxCanvasEngine {
                             "br" -> if (inP) { curRuns.add(SlideRun("\n", curSize, curBold, curItalic, curColor)) }
                             "tbl" -> if (inGraphicFrame) inTable = true
                             "tr" -> if (inTable) { inRow = true; curRowCells.clear() }
-                            "tc" -> if (inRow) { inCell = true; curCellText.setLength(0) }
+                            "tc" -> if (inRow) { inCell = true; curCellText.setLength(0) }; "latin", "sym" -> if (inRPr) { p.getAttributeValue(null, "typeface")?.let { curRunFont = it } }
                         }
 
                         XmlPullParser.TEXT -> {
@@ -803,7 +803,7 @@ object PptxCanvasEngine {
                             "rPr" -> inRPr = false
                             "r" -> {
                                 if (inR && curRunText.isNotEmpty()) {
-                                    curRuns.add(SlideRun(curRunText.toString(), curSize, curBold, curItalic, curColor))
+                                    val rt = if (curRunFont.contains("Wingdings", ignoreCase = true) && curRunText.toString() == "J") "☺" else curRunText.toString(); curRuns.add(SlideRun(rt, curSize, curBold, curItalic, curColor))
                                 }
                                 inR = false
                             }
@@ -874,15 +874,15 @@ object PptxCanvasEngine {
                                 inCxnSp = false
                             }
                             "pic" -> {
-                                if (inPic && picRId != null && cx > 0L && cy > 0L) {
+                                var inheritedPh = false; if (inPic && picRId != null && (cx <= 0L || cy <= 0L)) { val ph = phIdx?.let { placeholders["idx:$it"] } ?: phType?.let { placeholders["type:$it"] } ?: placeholders["type:pic"] ?: placeholders["type:obj"] ?: placeholders["type:body"]; if (ph != null) { x = ph.x; y = ph.y; cx = ph.cx; cy = ph.cy; inheritedPh = true } }; if (inPic && picRId != null && cx > 0L && cy > 0L) {
                                     val target = rels[picRId]?.replace("../", "ppt/")
                                     if (target != null) {
                                         val ext = target.substringAfterLast('.', "").lowercase()
                                         if (ext in imageExts) {
                                             val entry = zipFile.getEntry(target)
                                             if (entry != null && entry.size <= 25 * 1024 * 1024) {
-                                                decodeScaledBitmap(zipFile, entry, 1440)?.let { bmp ->
-                                                    val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
+                                                decodeScaledBitmap(zipFile, entry, 1800)?.let { bmp ->
+                                                    val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack); if (inheritedPh && bmp.width > 0 && bmp.height > 0 && m[2] > 0.0 && m[3] > 0.0) { val imgA = bmp.width.toDouble() / bmp.height.toDouble(); val boxA = m[2] / m[3]; if (imgA > boxA) { val nh = m[2] / imgA; m[1] += (m[3] - nh) / 2.0; m[3] = nh } else { val nw = m[3] * imgA; m[0] += (m[2] - nw) / 2.0; m[2] = nw } }
                                                     elements.add(
                                                         SlideElement(
                                                             xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.99f),
@@ -1019,7 +1019,7 @@ object PptxCanvasEngine {
                 var picRId: String? = null
                 var curVerticalCenter = false
 
-                var curFontScale = 1f
+                var curFontScale = 1f; var curRunFont = ""
                 var shapeDefSize: Float? = null
                 var shapeDefBold: Boolean? = null
                 var shapeDefItalic: Boolean? = null
@@ -1199,7 +1199,7 @@ object PptxCanvasEngine {
                             "buAutoNum" -> if (inP) { curBullet = "• " }
                             "buNone" -> if (inP) { curBullet = "" }
                             "r" -> if (inP) {
-                                inR = true; curRunText.setLength(0)
+                                inR = true; curRunText.setLength(0); curRunFont = ""
                                 curSize = pDefSize ?: shapeDefSize ?: 14f
                                 curBold = pDefBold ?: shapeDefBold ?: false
                                 curItalic = pDefItalic ?: shapeDefItalic ?: false
@@ -1236,7 +1236,7 @@ object PptxCanvasEngine {
                             "rPr" -> inRPr = false
                             "r" -> {
                                 if (inR && curRunText.isNotEmpty()) {
-                                    curRuns.add(SlideRun(curRunText.toString(), curSize, curBold, curItalic, curColor))
+                                    val rt = if (curRunFont.contains("Wingdings", ignoreCase = true) && curRunText.toString() == "J") "☺" else curRunText.toString(); curRuns.add(SlideRun(rt, curSize, curBold, curItalic, curColor))
                                 }
                                 inR = false
                             }
@@ -1343,7 +1343,7 @@ object PptxCanvasEngine {
     private fun cleanPua(s: String): String {
         val sb = StringBuilder(s.length)
         for (ch in s) {
-            if (ch.code in 0xF000..0xF8FF) sb.append("• ")
+            if (ch == '\uF04A') sb.append("☺") else if (ch.code in 0xF000..0xF8FF) sb.append("• ")
             else if (ch.code >= 32 || ch == '\t') sb.append(ch)
         }
         return sb.toString()
