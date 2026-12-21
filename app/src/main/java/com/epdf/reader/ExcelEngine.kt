@@ -2,6 +2,8 @@ package com.epdf.reader
 
 import android.util.Xml
 import androidx.compose.ui.graphics.Color
+import jxl.CellType
+import jxl.Workbook
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.text.DecimalFormat
@@ -15,7 +17,12 @@ data class ExcelCell(
     val text: String,
     val isNumeric: Boolean = false,
     val isBold: Boolean = false,
-    val bgColor: Color? = null
+    val bgColor: Color? = null,
+    val textColor: Color? = null,
+    val align: String = "",
+    val colSpan: Int = 1,
+    val rowSpan: Int = 1,
+    val hiddenByMerge: Boolean = false
 )
 
 data class ExcelSheetData(
@@ -56,11 +63,96 @@ object ExcelEngine {
 
     fun parse(file: File, displayName: String): ExcelWorkbookData {
         val ext = displayName.substringAfterLast('.', "").lowercase()
+        val isOle2 = runCatching {
+            file.inputStream().use { stream ->
+                val header = ByteArray(4)
+                val read = stream.read(header)
+                read == 4 &&
+                    header[0] == 0xD0.toByte() &&
+                    header[1] == 0xCF.toByte() &&
+                    header[2] == 0x11.toByte() &&
+                    header[3] == 0xE0.toByte()
+            }
+        }.getOrDefault(false)
+
+        if (isOle2 || ext == "xls") {
+            return parseXls(file, displayName)
+        }
         if (ext == "csv" || ext == "tsv" || ext == "txt") {
             return parseCsv(file, displayName)
         }
         return runCatching { parseXlsx(file, displayName) }.getOrElse {
             parseCsv(file, displayName)
+        }
+    }
+
+    private fun parseXls(file: File, displayName: String): ExcelWorkbookData {
+        val wb = Workbook.getWorkbook(file)
+        try {
+            val sheets = mutableListOf<ExcelSheetData>()
+            for (sheet in wb.sheets) {
+                val rowCount = sheet.rows.coerceIn(0, 2000)
+                val colCount = sheet.columns.coerceIn(1, 100)
+                val denseRows = ArrayList<MutableList<ExcelCell>>(rowCount)
+
+                for (r in 0 until rowCount) {
+                    val rowList = ArrayList<ExcelCell>(colCount)
+                    for (c in 0 until colCount) {
+                        val cell = sheet.getCell(c, r)
+                        val text = cell.contents ?: ""
+                        val isNum = cell.type == CellType.NUMBER || cell.type == CellType.NUMBER_FORMULA
+                        val isBold = runCatching {
+                            val font = cell.cellFormat?.font
+                            (font?.boldWeight ?: 400) >= 700
+                        }.getOrDefault(false) || r == 0
+                        rowList.add(
+                            ExcelCell(
+                                text = text,
+                                isNumeric = isNum,
+                                isBold = isBold
+                            )
+                        )
+                    }
+                    denseRows.add(rowList)
+                }
+
+                for (range in sheet.mergedCells) {
+                    val r1 = range.topLeft.row
+                    val c1 = range.topLeft.column
+                    val r2 = range.bottomRight.row
+                    val c2 = range.bottomRight.column
+                    if (r1 in 0 until rowCount && c1 in 0 until colCount) {
+                        val endR = r2.coerceAtMost(rowCount - 1)
+                        val endC = c2.coerceAtMost(colCount - 1)
+                        val spanR = endR - r1 + 1
+                        val spanC = endC - c1 + 1
+                        denseRows[r1][c1] = denseRows[r1][c1].copy(
+                            colSpan = spanC,
+                            rowSpan = spanR
+                        )
+                        for (r in r1..endR) {
+                            for (c in c1..endC) {
+                                if (r != r1 || c != c1) {
+                                    denseRows[r][c] = denseRows[r][c].copy(hiddenByMerge = true)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val widths = computeColumnWidths(denseRows, colCount)
+                sheets.add(
+                    ExcelSheetData(
+                        name = sheet.name ?: "Sayfa ${sheets.size + 1}",
+                        colCount = colCount,
+                        rows = denseRows,
+                        colWidthsDp = widths
+                    )
+                )
+            }
+            return ExcelWorkbookData(displayName, sheets)
+        } finally {
+            wb.close()
         }
     }
 
@@ -103,6 +195,18 @@ object ExcelEngine {
         return out
     }
 
+    private data class MergeRange(val r1: Int, val c1: Int, val r2: Int, val c2: Int)
+
+    private fun parseCellRef(ref: String): Pair<Int, Int>? {
+        val colPart = ref.takeWhile { it.isLetter() }
+        val rowPart = ref.dropWhile { it.isLetter() }.takeWhile { it.isDigit() }
+        if (colPart.isEmpty() || rowPart.isEmpty()) return null
+        val c = colLettersToIndex(colPart)
+        val r = (rowPart.toIntOrNull() ?: return null) - 1
+        if (r < 0 || c < 0) return null
+        return r to c
+    }
+
     private fun parseXlsx(file: File, displayName: String): ExcelWorkbookData {
         ZipFile(file).use { zip ->
             val sharedStrings = readSharedStrings(zip)
@@ -113,6 +217,8 @@ object ExcelEngine {
             for ((sheetName, sheetPath) in sheetDefs) {
                 val entry = zip.getEntry(sheetPath) ?: continue
                 val rowMap = LinkedHashMap<Int, MutableMap<Int, ExcelCell>>()
+                val explicitColWidths = HashMap<Int, Int>()
+                val mergedRanges = mutableListOf<MergeRange>()
                 var maxCol = 0
                 var maxRow = 0
 
@@ -134,6 +240,36 @@ object ExcelEngine {
                     while (ev != XmlPullParser.END_DOCUMENT) {
                         when (ev) {
                             XmlPullParser.START_TAG -> when (p.name) {
+                                "col" -> {
+                                    val minC = p.getAttributeValue(null, "min")?.toIntOrNull()
+                                    val maxC = p.getAttributeValue(null, "max")?.toIntOrNull()
+                                    val wVal = p.getAttributeValue(null, "width")?.toDoubleOrNull()
+                                    if (minC != null && maxC != null && wVal != null) {
+                                        val dp = (wVal * 7.8 + 16).toInt().coerceIn(68, 320)
+                                        for (c in (minC - 1).coerceAtLeast(0)..(maxC - 1).coerceAtMost(99)) {
+                                            explicitColWidths[c] = dp
+                                        }
+                                    }
+                                }
+                                "mergeCell" -> {
+                                    val ref = p.getAttributeValue(null, "ref")
+                                    if (!ref.isNullOrBlank() && ref.contains(':')) {
+                                        val parts = ref.split(':')
+                                        if (parts.size == 2) {
+                                            val start = parseCellRef(parts[0].trim())
+                                            val end = parseCellRef(parts[1].trim())
+                                            if (start != null && end != null) {
+                                                val r1 = minOf(start.first, end.first)
+                                                val c1 = minOf(start.second, end.second)
+                                                val r2 = maxOf(start.first, end.first)
+                                                val c2 = maxOf(start.second, end.second)
+                                                mergedRanges.add(MergeRange(r1, c1, r2, c2))
+                                                if (r2 in 0..1999 && r2 > maxRow) maxRow = r2
+                                                if (c2 in 0..99 && c2 > maxCol) maxCol = c2
+                                            }
+                                        }
+                                    }
+                                }
                                 "row" -> {
                                     val rAttr = p.getAttributeValue(null, "r")?.toIntOrNull()
                                     curRowIdx = if (rAttr != null) rAttr - 1 else curRowIdx + 1
@@ -182,13 +318,15 @@ object ExcelEngine {
                                                 } else raw
                                             }
                                         }
-                                        if (displayText.isNotEmpty() || styleInfo?.bgColor != null) {
+                                        if (displayText.isNotEmpty() || styleInfo?.bgColor != null || styleInfo?.textColor != null) {
                                             val rMap = rowMap.getOrPut(curRowIdx) { HashMap() }
                                             rMap[curColIdx] = ExcelCell(
                                                 text = displayText,
                                                 isNumeric = isNum,
                                                 isBold = (styleInfo?.isBold == true) || curRowIdx == 0,
-                                                bgColor = styleInfo?.bgColor
+                                                bgColor = styleInfo?.bgColor,
+                                                textColor = styleInfo?.textColor,
+                                                align = styleInfo?.align ?: ""
                                             )
                                             if (curColIdx > maxCol) maxCol = curColIdx
                                             if (curRowIdx > maxRow) maxRow = curRowIdx
@@ -204,7 +342,7 @@ object ExcelEngine {
 
                 val colCount = (maxCol + 1).coerceIn(1, 100)
                 val rowCount = (maxRow + 1).coerceIn(0, 2000)
-                val denseRows = ArrayList<List<ExcelCell>>(rowCount)
+                val denseRows = ArrayList<MutableList<ExcelCell>>(rowCount)
                 for (r in 0 until rowCount) {
                     val map = rowMap[r]
                     val rowList = ArrayList<ExcelCell>(colCount)
@@ -213,8 +351,32 @@ object ExcelEngine {
                     }
                     denseRows.add(rowList)
                 }
-                val widths = computeColumnWidths(denseRows, colCount)
-                sheets.add(ExcelSheetData(sheetName, colCount, denseRows, widths))
+
+                for (m in mergedRanges) {
+                    if (m.r1 in 0 until rowCount && m.c1 in 0 until colCount) {
+                        val endR = m.r2.coerceAtMost(rowCount - 1)
+                        val endC = m.c2.coerceAtMost(colCount - 1)
+                        val spanR = endR - m.r1 + 1
+                        val spanC = endC - m.c1 + 1
+                        denseRows[m.r1][m.c1] = denseRows[m.r1][m.c1].copy(
+                            colSpan = spanC,
+                            rowSpan = spanR
+                        )
+                        for (r in m.r1..endR) {
+                            for (c in m.c1..endC) {
+                                if (r != m.r1 || c != m.c1) {
+                                    denseRows[r][c] = denseRows[r][c].copy(hiddenByMerge = true)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val computedWidths = computeColumnWidths(denseRows, colCount)
+                val finalWidths = computedWidths.mapIndexed { idx, w ->
+                    explicitColWidths[idx] ?: w
+                }
+                sheets.add(ExcelSheetData(sheetName, colCount, denseRows, finalWidths))
             }
             return ExcelWorkbookData(displayName, sheets)
         }
@@ -310,13 +472,20 @@ object ExcelEngine {
         return list
     }
 
-    private data class CellStyleInfo(val isDate: Boolean, val isBold: Boolean, val bgColor: Color?)
+    private data class CellStyleInfo(
+        val isDate: Boolean,
+        val isBold: Boolean,
+        val bgColor: Color?,
+        val textColor: Color? = null,
+        val align: String = ""
+    )
 
     private fun readStyles(zip: ZipFile): List<CellStyleInfo> {
         val result = mutableListOf<CellStyleInfo>()
         val entry = zip.getEntry("xl/styles.xml") ?: return result
         val customDateIds = mutableSetOf<Int>()
         val fontBoldList = mutableListOf<Boolean>()
+        val fontColorList = mutableListOf<Color?>()
         val fillColorList = mutableListOf<Color?>()
 
         runCatching {
@@ -328,7 +497,12 @@ object ExcelEngine {
                 var ev = p.eventType
                 var section = ""
                 var curBold = false
+                var curFontColor: Color? = null
                 var curFillColor: Color? = null
+                var curXfNumFmtId = 0
+                var curXfFontId = 0
+                var curXfFillId = 0
+                var curXfAlign = ""
 
                 while (ev != XmlPullParser.END_DOCUMENT) {
                     when (ev) {
@@ -341,8 +515,18 @@ object ExcelEngine {
                                     customDateIds.add(id)
                                 }
                             }
-                            "font" -> if (section == "fonts") curBold = false
+                            "font" -> if (section == "fonts") {
+                                curBold = false
+                                curFontColor = null
+                            }
                             "b" -> if (section == "fonts") curBold = p.getAttributeValue(null, "val") != "0"
+                            "color" -> if (section == "fonts") {
+                                val rgb = p.getAttributeValue(null, "rgb")
+                                if (!rgb.isNullOrBlank() && rgb.length >= 6) {
+                                    val hex = rgb.takeLast(6)
+                                    curFontColor = runCatching { Color(android.graphics.Color.parseColor("#$hex")) }.getOrNull()
+                                }
+                            }
                             "fill" -> if (section == "fills") curFillColor = null
                             "fgColor" -> if (section == "fills") {
                                 val rgb = p.getAttributeValue(null, "rgb")
@@ -354,18 +538,31 @@ object ExcelEngine {
                                 }
                             }
                             "xf" -> if (section == "cellXfs") {
-                                val numFmtId = p.getAttributeValue(null, "numFmtId")?.toIntOrNull() ?: 0
-                                val fontId = p.getAttributeValue(null, "fontId")?.toIntOrNull() ?: 0
-                                val fillId = p.getAttributeValue(null, "fillId")?.toIntOrNull() ?: 0
-                                val isDate = numFmtId in dateFmtIds || numFmtId in customDateIds
-                                val isBold = fontBoldList.getOrNull(fontId) == true
-                                val bg = if (fillId >= 2) fillColorList.getOrNull(fillId) else null
-                                result.add(CellStyleInfo(isDate, isBold, bg))
+                                curXfNumFmtId = p.getAttributeValue(null, "numFmtId")?.toIntOrNull() ?: 0
+                                curXfFontId = p.getAttributeValue(null, "fontId")?.toIntOrNull() ?: 0
+                                curXfFillId = p.getAttributeValue(null, "fillId")?.toIntOrNull() ?: 0
+                                curXfAlign = ""
+                            }
+                            "alignment" -> if (section == "cellXfs") {
+                                val h = p.getAttributeValue(null, "horizontal")?.lowercase() ?: ""
+                                if (h == "center" || h == "right" || h == "left") {
+                                    curXfAlign = h
+                                }
                             }
                         }
                         XmlPullParser.END_TAG -> when (p.name) {
-                            "font" -> if (section == "fonts") fontBoldList.add(curBold)
+                            "font" -> if (section == "fonts") {
+                                fontBoldList.add(curBold)
+                                fontColorList.add(curFontColor)
+                            }
                             "fill" -> if (section == "fills") fillColorList.add(curFillColor)
+                            "xf" -> if (section == "cellXfs") {
+                                val isDate = curXfNumFmtId in dateFmtIds || curXfNumFmtId in customDateIds
+                                val isBold = fontBoldList.getOrNull(curXfFontId) == true
+                                val textColor = fontColorList.getOrNull(curXfFontId)
+                                val bg = if (curXfFillId >= 2) fillColorList.getOrNull(curXfFillId) else null
+                                result.add(CellStyleInfo(isDate, isBold, bg, textColor, curXfAlign))
+                            }
                             "numFmts", "fonts", "fills", "cellXfs" -> section = ""
                         }
                     }
@@ -374,6 +571,202 @@ object ExcelEngine {
             }
         }
         return result
+    }
+
+    fun renderSheetToHtml(sheet: ExcelSheetData, searchQuery: String = ""): String {
+        val sb = StringBuilder()
+        val trimmedQuery = searchQuery.trim()
+        sb.append(
+            """<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #FFFFFF;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    color: #0F172A;
+  }
+  .sheet-wrap {
+    width: 100%;
+    overflow: auto;
+  }
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+    min-width: 100%;
+  }
+  th.corner {
+    position: sticky;
+    top: 0;
+    left: 0;
+    z-index: 5;
+    width: 44px;
+    background: #E2E8F0;
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #CBD5E1;
+    padding: 6px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+  }
+  th.col-header {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: #F1F5F9;
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #CBD5E1;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+    text-align: center;
+    user-select: none;
+  }
+  th.row-header {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    width: 44px;
+    background: #F8FAFC;
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #CBD5E1;
+    padding: 6px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748B;
+    text-align: center;
+    user-select: none;
+  }
+  td {
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #CBD5E1;
+    white-space: pre-wrap;
+    word-break: break-word;
+    padding: 6px 9px;
+    font-size: 13px;
+    line-height: 1.35;
+    vertical-align: middle;
+    cursor: cell;
+  }
+  td.excel-selected {
+    outline: 2px solid #16A34A;
+    outline-offset: -2px;
+    position: relative;
+    z-index: 2;
+  }
+</style>
+</head>
+<body>
+<div class="sheet-wrap">
+<table>
+<colgroup>
+<col style="width:44px">
+"""
+        )
+
+        for (c in 0 until sheet.colCount) {
+            val w = sheet.colWidthsDp.getOrElse(c) { 88 }
+            sb.append("<col style=\"width:").append(w).append("px\">\n")
+        }
+        sb.append("</colgroup>\n<thead>\n<tr><th class=\"corner\"></th>")
+        for (c in 0 until sheet.colCount) {
+            sb.append("<th class=\"col-header\">").append(indexToColLetters(c)).append("</th>")
+        }
+        sb.append("</tr>\n</thead>\n<tbody>\n")
+
+        for (r in sheet.rows.indices) {
+            val row = sheet.rows[r]
+            sb.append("<tr><th class=\"row-header\">").append(r + 1).append("</th>")
+            for (c in 0 until minOf(sheet.colCount, row.size)) {
+                val cell = row[c]
+                if (cell.hiddenByMerge) continue
+
+                val styles = StringBuilder()
+                val isMatch = trimmedQuery.isNotEmpty() && cell.text.contains(trimmedQuery, ignoreCase = true)
+                if (isMatch) {
+                    styles.append("background-color:#FEF08A;")
+                } else if (cell.bgColor != null) {
+                    styles.append("background-color:").append(colorToCssHex(cell.bgColor)).append(";")
+                }
+                if (cell.textColor != null) {
+                    styles.append("color:").append(colorToCssHex(cell.textColor)).append(";")
+                }
+                if (cell.isBold) {
+                    styles.append("font-weight:700;")
+                }
+                val textAlign = when {
+                    cell.isNumeric -> "right"
+                    cell.align.isNotEmpty() -> cell.align
+                    else -> ""
+                }
+                if (textAlign.isNotEmpty()) {
+                    styles.append("text-align:").append(textAlign).append(";")
+                }
+
+                val ref = "${indexToColLetters(c)}${r + 1}"
+                sb.append("<td data-ref=\"").append(ref).append("\"")
+                if (cell.colSpan > 1) sb.append(" colspan=\"").append(cell.colSpan).append("\"")
+                if (cell.rowSpan > 1) sb.append(" rowspan=\"").append(cell.rowSpan).append("\"")
+                if (styles.isNotEmpty()) sb.append(" style=\"").append(styles).append("\"")
+                sb.append(">").append(escapeHtml(cell.text)).append("</td>")
+            }
+            sb.append("</tr>\n")
+        }
+
+        sb.append(
+            """</tbody>
+</table>
+</div>
+<script>
+(function() {
+  var selected = null;
+  document.addEventListener('click', function(e) {
+    var td = e.target && e.target.closest ? e.target.closest('td') : null;
+    if (!td) return;
+    if (selected) selected.classList.remove('excel-selected');
+    selected = td;
+    td.classList.add('excel-selected');
+    var ref = td.getAttribute('data-ref') || '';
+    var text = td.textContent || '';
+    if (window.ExcelBridge && typeof window.ExcelBridge.onCellSelected === 'function') {
+      window.ExcelBridge.onCellSelected(ref, text);
+    }
+  });
+})();
+</script>
+</body>
+</html>"""
+        )
+        return sb.toString()
+    }
+
+    private fun colorToCssHex(color: Color): String {
+        val r = (color.red * 255f).toInt().coerceIn(0, 255)
+        val g = (color.green * 255f).toInt().coerceIn(0, 255)
+        val b = (color.blue * 255f).toInt().coerceIn(0, 255)
+        return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
+    }
+
+    private fun escapeHtml(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length + 16)
+        for (ch in raw) {
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private fun formatExcelDate(serial: Double): String {
