@@ -1838,7 +1838,8 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val clipboard = LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
-
+    var showEngineSettings by remember { mutableStateOf(false) }; var localPdfE by remember { mutableIntStateOf(EnginePrefs.getPdf(context)) }; var localPptxE by remember { mutableIntStateOf(EnginePrefs.getPptx(context)) }; var localExcelE by remember { mutableIntStateOf(EnginePrefs.getExcel(context)) }; if (showEngineSettings) { EngineSettingsDialog(pdfEngine = localPdfE, pptxEngine = localPptxE, excelEngine = localExcelE, onPdf = { localPdfE = it; EnginePrefs.setPdf(context, it) }, onPptx = { localPptxE = it; EnginePrefs.setPptx(context, it) }, onExcel = { localExcelE = it; EnginePrefs.setExcel(context, it) }, onDismiss = { showEngineSettings = false }) }
+    
     LaunchedEffect(file.absolutePath, darkReading) {
         htmlContent = null; errorMsg = null
         try {
