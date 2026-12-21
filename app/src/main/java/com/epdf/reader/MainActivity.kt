@@ -1736,7 +1736,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
                 workbook == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                workbook!!.note != null -> Text(workbook!!.note!!, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                
                 workbook!!.sheets.isEmpty() -> Text("Bu Excel dosyasında sayfa bulunamadı.", modifier = Modifier.align(Alignment.Center).padding(24.dp))
                 else -> {
                     val sheet = workbook!!.sheets[selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)]
@@ -1763,8 +1763,8 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                         }
                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll).background(Color(0xFFECFDF5))) {
                             Box(Modifier.width(46.dp).height(32.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("#", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, color = TextSlate) }
-                            for (c in 0 until sheet.columnCount) {
-                                val cwDp = ((sheet.colWidthsDp.getOrNull(c) ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
+                            for (c in 0 until sheet.colCount) {
+                                val cwDp = ((sheet.colWidthsDp.getOrNull(c)?.toFloat() ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
                                 Box(Modifier.width(cwDp).height(32.dp).background(if (c == selectedCol) BrandTealSoft else Color.Transparent).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text(colIndexToName(c), fontWeight = FontWeight.Bold, color = ExcelAccent, style = MaterialTheme.typography.labelMedium) }
                             }
                         }
@@ -1773,7 +1773,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                 Row(modifier = Modifier.horizontalScroll(hScroll).background(if (rowIdx == 0) Color(0xFFF8FAFC) else Color.White)) {
                                     Box(Modifier.width(46.dp).heightIn(min = 34.dp).background(if (rowIdx == selectedRow) BrandTealSoft else Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("${rowIdx + 1}", style = MaterialTheme.typography.labelSmall, color = TextSlate, fontWeight = if (rowIdx == selectedRow) FontWeight.Bold else FontWeight.Normal) }
                                     row.forEachIndexed { colIdx, cell ->
-                                        val cwDp = ((sheet.colWidthsDp.getOrNull(colIdx) ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
+                                        val cwDp = ((sheet.colWidthsDp.getOrNull(colIdx)?.toFloat() ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
                                         val hit = qLower.isNotEmpty() && cell.text.lowercase().contains(qLower)
                                         val isSelected = rowIdx == selectedRow && colIdx == selectedCol
                                         val isNum = cell.text.isNotBlank() && cell.text.replace(",", ".").replace(" ", "").replace("₺", "").replace("%", "").toDoubleOrNull() != null
