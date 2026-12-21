@@ -98,7 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.IntOffset; import androidx.compose.ui.unit.IntSize; import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
@@ -200,7 +200,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { PDFBoxResourceLoader.init(applicationContext) } }
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { kotlinx.coroutines.delay(800); runCatching { PDFBoxResourceLoader.init(applicationContext) } }
         captureIncomingIntent(intent)
         setContent {
             MaterialTheme(
@@ -1001,7 +1001,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
    var readingMode by remember { mutableIntStateOf(0) }
 var showSearchBar by remember { mutableStateOf(false) }
 var searchQuery by remember { mutableStateOf("") }
-var isSearching by remember { mutableStateOf(false) }
+var isSearching by remember { mutableStateOf(false) }; var searchProgress by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current
 var searchHits by remember { mutableStateOf<List<PdfEngine.SearchHit>>(emptyList()) }
 var activeHitIdx by remember { mutableIntStateOf(-1) }
 val eyeCareMatrix = remember { ColorMatrix(floatArrayOf(0.98f, 0f, 0f, 0f, 0f, 0f, 0.95f, 0f, 0f, 0f, 0f, 0f, 0.86f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)) }
@@ -1071,12 +1071,12 @@ val eyeCareMatrix = remember { ColorMatrix(floatArrayOf(0.98f, 0f, 0f, 0f, 0f, 0
 LaunchedEffect(engine, searchQuery, showSearchBar) {
 val eng = engine
 if (!showSearchBar || eng == null || searchQuery.trim().length < 2) {
-if (searchQuery.trim().length < 2) { searchHits = emptyList(); activeHitIdx = -1; isSearching = false }
+if (searchQuery.trim().length < 2) { searchHits = emptyList(); activeHitIdx = -1; isSearching = false; searchProgress = "" }
 return@LaunchedEffect
 }
 isSearching = true
 delay(260)
-val hits = eng.searchPages(searchQuery)
+searchHits = emptyList(); activeHitIdx = -1; searchProgress = "0/$pageCount"; val hits = eng.searchPages(searchQuery, startPageIndex = (currentPage - 1).coerceAtLeast(0), onProgress = { s, t -> scope.launch(Dispatchers.Main) { searchProgress = "$s/$t" } }, onHitFound = { hit -> scope.launch(Dispatchers.Main) { val updated = searchHits + hit; searchHits = updated; if (activeHitIdx < 0) { activeHitIdx = 0; listState.scrollToItem(hit.pageIndex) } } })
 searchHits = hits
 isSearching = false
 if (hits.isNotEmpty()) {
@@ -1123,8 +1123,8 @@ val activeHitBoxes = if (activeHitIdx in searchHits.indices) searchHits[activeHi
 if (showSearchBar) {
 Surface(color = Color.White, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, placeholder = { Text("PDF içinde ara...") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { val eng = engine; if (eng != null && searchQuery.trim().length >= 2) { scope.launch { isSearching = true; val hits = eng.searchPages(searchQuery); searchHits = hits; isSearching = false; if (hits.isNotEmpty()) { activeHitIdx = 0; listState.scrollToItem(hits[0].pageIndex) } else { activeHitIdx = -1 } } } }), modifier = Modifier.weight(1f))
-if (isSearching) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) } else if (searchQuery.trim().length >= 2) { Text(if (searchHits.isEmpty()) "Sonuç yok" else "${activeHitIdx + 1}/${searchHits.size}", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) }
+OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, placeholder = { Text("PDF içinde ara...") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide(); if (searchHits.isNotEmpty()) { val targetIdx = if (activeHitIdx in searchHits.indices) activeHitIdx else 0; activeHitIdx = targetIdx; scope.launch { listState.scrollToItem(searchHits[targetIdx].pageIndex) } } }), modifier = Modifier.weight(1f))
+if (isSearching && searchHits.isEmpty()) { Text(searchProgress.ifEmpty { "..." }, style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) } else if (searchHits.isNotEmpty()) { Text("${activeHitIdx + 1}/${searchHits.size}", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) } else if (searchQuery.trim().length >= 2) { Text("Sonuç yok", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) }
 IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val prev = if (activeHitIdx <= 0) searchHits.lastIndex else activeHitIdx - 1; activeHitIdx = prev; scope.launch { listState.scrollToItem(searchHits[prev].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }
 IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val next = if (activeHitIdx >= searchHits.lastIndex) 0 else activeHitIdx + 1; activeHitIdx = next; scope.launch { listState.scrollToItem(searchHits[next].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
 IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emptyList(); activeHitIdx = -1; isSearching = false }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
@@ -1149,7 +1149,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                             val event = awaitPointerEvent()
                             val pressedCount = event.changes.count { it.pressed }
                             if (pressedCount >= 2) {
-                                val newScale = (scale * event.calculateZoom()).coerceIn(1f, 5.0f)
+                                val newScale = (scale * event.calculateZoom()).coerceIn(1f, 8.0f)
                                 val pan = event.calculatePan()
                                 scale = newScale
                                 if (newScale > 1.02f) {
@@ -1188,7 +1188,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                             PdfPageCard(
                                 engine = engine!!,
                                 pageIndex = pageIndex,
-                                zoomScale = scale, readingMode = readingMode, searchHighlightBoxes = searchBoxesByPage[pageIndex].orEmpty(), activeSearchBoxes = if (activeHitPage == pageIndex) activeHitBoxes else emptyList(), isHdZoom = (scale > 1.15f && kotlin.math.abs(pageIndex - (currentPage - 1)) <= 1),
+                                zoomScale = scale, zoomOffsetX = offsetX, zoomOffsetY = offsetY, screenWidthPx = screenWidthPx.toFloat(), screenHeightPx = screenHeightPx.toFloat(), isCurrentPage = (pageIndex == currentPage - 1), readingMode = readingMode, searchHighlightBoxes = searchBoxesByPage[pageIndex].orEmpty(), activeSearchBoxes = if (activeHitPage == pageIndex) activeHitBoxes else emptyList(), isHdZoom = (scale > 1.15f && kotlin.math.abs(pageIndex - (currentPage - 1)) <= 1),
                                 colorFilter = when (readingMode) { 1 -> ColorFilter.colorMatrix(eyeCareMatrix); 2 -> ColorFilter.colorMatrix(invertMatrix); else -> null },
                                 isSelectionPage = (selPageIdx == pageIndex),
                                 selWords = if (selPageIdx == pageIndex) selWords else emptyList(),
@@ -1272,7 +1272,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                                     }
                                     Text("${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
                                         modifier = Modifier.clickable { scale = 1f; offsetX = 0f; offsetY = 0f }.padding(horizontal = 4.dp))
-                                    IconButton(onClick = { scale = (scale + 0.4f).coerceAtMost(5.0f) }, modifier = Modifier.size(38.dp)) {
+                                    IconButton(onClick = { scale = (scale + 0.4f).coerceAtMost(8.0f) }, modifier = Modifier.size(38.dp)) {
                                         Icon(Icons.Default.Add, contentDescription = "Büyüt", tint = BrandTeal)
                                     }
                                 }
@@ -1309,7 +1309,7 @@ private fun PdfPageCard(
     engine: PdfEngine,
     pageIndex: Int,
     isHdZoom: Boolean,
-zoomScale: Float = 1f,
+zoomScale: Float = 1f, zoomOffsetX: Float = 0f, zoomOffsetY: Float = 0f, screenWidthPx: Float = 1080f, screenHeightPx: Float = 2400f, isCurrentPage: Boolean = false,
 readingMode: Int = 0,
 searchHighlightBoxes: List<PdfWordBox> = emptyList(),
 activeSearchBoxes: List<PdfWordBox> = emptyList(),
@@ -1324,7 +1324,7 @@ activeSearchBoxes: List<PdfWordBox> = emptyList(),
     onClearSelection: () -> Unit,
     onDoubleTapZoom: () -> Unit
 ) {
-    var bitmap by remember(pageIndex, isHdZoom) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(pageIndex, isHdZoom) { mutableStateOf<Bitmap?>(null) }; var tileBitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }; var tileRect by remember(pageIndex) { mutableStateOf<FloatArray?>(null) }; LaunchedEffect(pageIndex, zoomScale, zoomOffsetX, zoomOffsetY, isCurrentPage) { if (zoomScale > 1.75f && isCurrentPage) { delay(110); val sw = screenWidthPx.coerceAtLeast(1f); val sh = screenHeightPx.coerceAtLeast(1f); val visW = (1f / zoomScale).coerceIn(0.08f, 1f); val visH = (sh / (sw * zoomScale * engine.defaultAspectRatio.coerceAtLeast(0.5f))).coerceIn(0.08f, 1f); val padX = visW * 0.12f; val padY = visH * 0.12f; val cx = (0.5f - (zoomOffsetX / (sw * zoomScale))).coerceIn(0f, 1f); val cy = (0.5f - (zoomOffsetY / (sh * zoomScale))).coerceIn(0f, 1f); val leftFrac = (cx - visW * 0.5f - padX).coerceIn(0f, 0.92f); val topFrac = (cy - visH * 0.5f - padY).coerceIn(0f, 0.92f); val wFrac = (visW + padX * 2f).coerceIn(0.08f, 1f - leftFrac); val hFrac = (visH + padY * 2f).coerceIn(0.08f, 1f - topFrac); val tb = engine.renderZoomTile(pageIndex, 1280, 1600, leftFrac, topFrac, wFrac, hFrac); if (tb != null) { tileBitmap = tb; tileRect = floatArrayOf(leftFrac, topFrac, wFrac, hFrac) } } else { tileBitmap = null; tileRect = null } }
     val latestWords by rememberUpdatedState(selWords)
     val latestStart by rememberUpdatedState(selStart)
     val latestEnd by rememberUpdatedState(selEnd)
@@ -1339,7 +1339,7 @@ val haptic = LocalHapticFeedback.current
     LaunchedEffect(pageIndex, isHdZoom) {
         bitmap = engine.renderPage(
             pageIndex = pageIndex,
-            targetWidthPx = if (isHdZoom) 2880 else 1560,
+            targetWidthPx = if (isHdZoom) 3200 else 1800,
             highRes = isHdZoom
         )
     }
@@ -1438,7 +1438,7 @@ val haptic = LocalHapticFeedback.current
                     modifier = Modifier.fillMaxWidth()
                 )
                 Canvas(modifier = Modifier.matchParentSize()) {
-                    for (b in searchHighlightBoxes) { drawRect(color = Color(0x66FACC15), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
+                    val tb = tileBitmap; val tr = tileRect; if (tb != null && tr != null && zoomScale > 1.75f && isCurrentPage) { drawImage(image = tb.asImageBitmap(), dstOffset = IntOffset((tr[0] * size.width).toInt(), (tr[1] * size.height).toInt()), dstSize = IntSize((tr[2] * size.width).toInt().coerceAtLeast(1), (tr[3] * size.height).toInt().coerceAtLeast(1)), colorFilter = colorFilter) }; for (b in searchHighlightBoxes) { drawRect(color = Color(0x66FACC15), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
 for (b in activeSearchBoxes) { drawRect(color = Color(0x99F59E0B), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
                     if (isSelectionPage && selStart >= 0 && selEnd >= 0 && selWords.isNotEmpty()) {
                         val a = minOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
