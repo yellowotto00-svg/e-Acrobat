@@ -10,11 +10,13 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext; import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.util.Locale
 
 class PdfEngine(val file: File) : Closeable {
     private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -75,10 +77,46 @@ class PdfEngine(val file: File) : Closeable {
         }
     }
 
-    suspend fun renderZoomTile(pageIndex: Int, tileWidthPx: Int, tileHeightPx: Int, cropLeftFrac: Float, cropTopFrac: Float, cropWidthFrac: Float, cropHeightFrac: Float): Bitmap? { if (pageIndex !in 0 until pageCount) return null; return withContext(Dispatchers.IO) { renderMutex.withLock { runCatching { renderer.openPage(pageIndex).use { page -> val tw = tileWidthPx.coerceIn(256, 1600); val th = tileHeightPx.coerceIn(256, 2000); val tile = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888); tile.eraseColor(AndroidColor.WHITE); val scaleX = tw.toFloat() / (cropWidthFrac.coerceAtLeast(0.01f) * page.width.coerceAtLeast(1)); val scaleY = th.toFloat() / (cropHeightFrac.coerceAtLeast(0.01f) * page.height.coerceAtLeast(1)); val matrix = android.graphics.Matrix().apply { postScale(scaleX, scaleY); postTranslate(-cropLeftFrac * page.width * scaleX, -cropTopFrac * page.height * scaleY) }; page.render(tile, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); tile } }.getOrNull() } } } private fun ensurePdfBoxDoc(): PDDocument? {
+    suspend fun renderZoomTile(
+        pageIndex: Int,
+        tileWidthPx: Int,
+        tileHeightPx: Int,
+        cropLeftFrac: Float,
+        cropTopFrac: Float,
+        cropWidthFrac: Float,
+        cropHeightFrac: Float
+    ): Bitmap? {
+        if (pageIndex !in 0 until pageCount) return null
+        return withContext(Dispatchers.IO) {
+            renderMutex.withLock {
+                runCatching {
+                    renderer.openPage(pageIndex).use { page ->
+                        val tw = tileWidthPx.coerceIn(256, 1600)
+                        val th = tileHeightPx.coerceIn(256, 2000)
+                        val tile = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                        tile.eraseColor(AndroidColor.WHITE)
+                        val scaleX = tw.toFloat() / (cropWidthFrac.coerceAtLeast(0.01f) * page.width.coerceAtLeast(1))
+                        val scaleY = th.toFloat() / (cropHeightFrac.coerceAtLeast(0.01f) * page.height.coerceAtLeast(1))
+                        val matrix = android.graphics.Matrix().apply {
+                            postScale(scaleX, scaleY)
+                            postTranslate(-cropLeftFrac * page.width * scaleX, -cropTopFrac * page.height * scaleY)
+                        }
+                        page.render(tile, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        tile
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
+    private fun ensurePdfBoxDoc(): PDDocument? {
         if (pdfBoxDoc == null) {
             pdfBoxDoc = runCatching {
-                PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+                if (file.length() < 40L * 1024L * 1024L) {
+                    PDDocument.load(file)
+                } else {
+                    PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+                }
             }.getOrNull()
         }
         return pdfBoxDoc
@@ -109,9 +147,136 @@ class PdfEngine(val file: File) : Closeable {
             .joinToString("\n") { line -> line.joinToString(" ") { it.text } }
     }
 
+    suspend fun getPagePlainText(pageIndex: Int): String {
+        if (pageIndex !in 0 until pageCount) return ""
+        return withContext(Dispatchers.IO) {
+            textMutex.withLock {
+                val doc = ensurePdfBoxDoc() ?: return@withLock ""
+                runCatching {
+                    val stripper = PDFTextStripper().apply {
+                        sortByPosition = true
+                        startPage = pageIndex + 1
+                        endPage = pageIndex + 1
+                    }
+                    stripper.getText(doc).trim()
+                }.getOrDefault("")
+            }
+        }
+    }
+
     data class SearchHit(val pageIndex: Int, val boxes: List<PdfWordBox>)
 
-    suspend fun searchPages(query: String, startPageIndex: Int = 0, onProgress: ((scanned: Int, total: Int) -> Unit)? = null, onHitFound: ((SearchHit) -> Unit)? = null): List<SearchHit> { fun normTr(s: String): String { val sb = StringBuilder(s.length); var prevSpace = false; for (ch in s) { val mapped = when (ch) { 'İ', 'I', 'ı', 'i' -> 'i'; 'Ç', 'ç' -> 'c'; 'Ğ', 'ğ' -> 'g'; 'Ö', 'ö' -> 'o'; 'Ş', 'ş' -> 's'; 'Ü', 'ü' -> 'u'; else -> ch.lowercaseChar() }; if (mapped.isLetterOrDigit()) { sb.append(mapped); prevSpace = false } else if (mapped.isWhitespace() && !prevSpace && sb.isNotEmpty()) { sb.append(' '); prevSpace = true } }; return sb.toString().trim() }; val normalizedQuery = normTr(query); if (normalizedQuery.length < 2) return emptyList(); val tokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }; if (tokens.isEmpty()) return emptyList(); return withContext(Dispatchers.IO) { val hits = mutableListOf<SearchHit>(); val start = startPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)); val order = (start until pageCount).toList() + (0 until start).toList(); var scanned = 0; for (p in order) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); scanned++; val words = getPageWords(p); if (words.isNotEmpty()) { val matched = mutableListOf<PdfWordBox>(); if (tokens.size == 1) { val needle = tokens[0]; for (w in words) { if (normTr(w.text).contains(needle)) matched.add(w) } } else { val normWords = words.map { normTr(it.text) }; var i = 0; while (i <= normWords.size - tokens.size) { var ok = true; for (j in tokens.indices) { if (!normWords[i + j].contains(tokens[j])) { ok = false; break } }; if (ok) { for (j in tokens.indices) matched.add(words[i + j]); i += tokens.size } else { i++ } } }; if (matched.isNotEmpty()) { val hit = SearchHit(p, matched); hits.add(hit); onHitFound?.invoke(hit) } }; if (scanned % 10 == 0 || scanned == pageCount) { onProgress?.invoke(scanned, pageCount) } }; hits } }
+    suspend fun searchPages(
+        query: String,
+        startPageIndex: Int = 0,
+        onProgress: ((scanned: Int, total: Int) -> Unit)? = null,
+        onHitFound: ((SearchHit) -> Unit)? = null
+    ): List<SearchHit> {
+        val trLocale = Locale("tr")
+        fun normTr(s: String): String {
+            val lowered = s.lowercase(trLocale)
+            val sb = StringBuilder(lowered.length)
+            var prevSpace = false
+            for (ch in lowered) {
+                val mapped = when (ch) {
+                    'ı', 'i', 'İ', 'I' -> 'i'
+                    'ç', 'Ç' -> 'c'
+                    'ğ', 'Ğ' -> 'g'
+                    'ö', 'Ö' -> 'o'
+                    'ş', 'Ş' -> 's'
+                    'ü', 'Ü' -> 'u'
+                    else -> ch
+                }
+                if (mapped.isLetterOrDigit()) {
+                    sb.append(mapped)
+                    prevSpace = false
+                } else if (!prevSpace && sb.isNotEmpty()) {
+                    sb.append(' ')
+                    prevSpace = true
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        val normalizedQuery = normTr(query)
+        if (normalizedQuery.length < 2) return emptyList()
+        val tokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        return withContext(Dispatchers.IO) {
+            val hits = mutableListOf<SearchHit>()
+            val start = startPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            val order = (start until pageCount).toList() + (0 until start).toList()
+            val fastStripper = PDFTextStripper()
+            var scanned = 0
+
+            for (p in order) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                scanned++
+
+                val cachedWords = wordCache.get(p)
+                val rawNorm: String = if (cachedWords != null) {
+                    normTr(cachedWords.joinToString(" ") { it.text })
+                } else {
+                    val rawText = textMutex.withLock {
+                        val doc = ensurePdfBoxDoc() ?: return@withLock ""
+                        runCatching {
+                            fastStripper.startPage = p + 1
+                            fastStripper.endPage = p + 1
+                            fastStripper.getText(doc)
+                        }.getOrDefault("")
+                    }
+                    normTr(rawText)
+                }
+
+                val hasMatch = rawNorm.isNotEmpty() && tokens.all { rawNorm.contains(it) }
+                if (hasMatch) {
+                    val words = cachedWords ?: getPageWords(p)
+                    val matched = mutableListOf<PdfWordBox>()
+                    if (words.isNotEmpty()) {
+                        if (tokens.size == 1) {
+                            val needle = tokens[0]
+                            for (w in words) {
+                                if (normTr(w.text).contains(needle)) matched.add(w)
+                            }
+                        } else {
+                            val normWords = words.map { normTr(it.text) }
+                            var i = 0
+                            while (i <= normWords.size - tokens.size) {
+                                var ok = true
+                                for (j in tokens.indices) {
+                                    if (!normWords[i + j].contains(tokens[j])) {
+                                        ok = false
+                                        break
+                                    }
+                                }
+                                if (ok) {
+                                    for (j in tokens.indices) matched.add(words[i + j])
+                                    i += tokens.size
+                                } else {
+                                    i++
+                                }
+                            }
+                            if (matched.isEmpty()) {
+                                for (w in words) {
+                                    val nw = normTr(w.text)
+                                    if (tokens.any { nw.contains(it) }) matched.add(w)
+                                }
+                            }
+                        }
+                    }
+                    val hit = SearchHit(p, matched)
+                    hits.add(hit)
+                    onHitFound?.invoke(hit)
+                }
+
+                if (scanned % 10 == 0 || scanned == pageCount) {
+                    onProgress?.invoke(scanned, pageCount)
+                }
+            }
+            hits
+        }
+    }
 
     private fun extractWordsFromDoc(doc: PDDocument, pageOneBased: Int): List<PdfWordBox> {
         val result = mutableListOf<PdfWordBox>()
