@@ -5,74 +5,69 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Warm Golden-Yellow Gradient Background -->
-    <path android:pathData="M24,6 L84,6 C93.94,6 102,14.06 102,24 L102,84 C102,93.94 93.94,102 84,102 L24,102 C14.06,102 6,93.94 6,84 L6,24 C6,14.06 14.06,6 24,6 Z">
+    <!-- Modern Luminous Yellow-Amber Squircle -->
+    <path android:pathData="M28,4 L80,4 C95.46,4 104,12.54 104,28 L104,80 C104,95.46 95.46,104 80,104 L28,104 C12.54,104 4,95.46 4,80 L4,28 C4,12.54 12.54,4 28,4 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="10"
-                android:startY="6"
-                android:endX="98"
-                android:endY="102"
+                android:startX="8"
+                android:startY="4"
+                android:endX="100"
+                android:endY="104"
                 android:type="linear">
-                <item android:offset="0.0" android:color="#FDE047" />
-                <item android:offset="0.5" android:color="#F59E0B" />
+                <item android:offset="0.0" android:color="#FEF08A" />
+                <item android:offset="0.45" android:color="#FACC15" />
                 <item android:offset="1.0" android:color="#D97706" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Soft top-left highlight sheen -->
+    <!-- Soft glass diagonal sheen -->
     <path
-        android:fillColor="#38FFFFFF"
-        android:pathData="M24,6 L84,6 C93.94,6 102,14.06 102,24 L102,38 C76,24 44,24 6,46 L6,24 C6,14.06 14.06,6 24,6 Z" />
+        android:fillColor="#40FFFFFF"
+        android:pathData="M28,4 L80,4 C95.46,4 104,12.54 104,28 L104,36 C74,20 38,22 4,48 L4,28 C4,12.54 12.54,4 28,4 Z" />
 
-    <!-- Document soft drop shadow -->
+    <!-- Elevated shadow under document card -->
     <path
-        android:fillColor="#2678350F"
-        android:pathData="M29,24 L64,24 L82,42 L82,84 C82,87.87 78.87,91 75,91 L29,91 C25.13,91 22,87.87 22,84 L22,31 C22,27.13 25.13,24 29,24 Z" />
+        android:fillColor="#2478350F"
+        android:pathData="M28,23 L66,23 L85,42 L85,84 C85,88.42 81.42,92 77,92 L28,92 C23.58,92 20,88.42 20,84 L20,31 C20,26.58 23.58,23 28,23 Z" />
 
-    <!-- Crisp White Folded Document Page -->
+    <!-- Crisp White Modern Document Card -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M28,21 L63,21 L80,38 L80,82 C80,85.31 77.31,88 74,88 L28,88 C24.69,88 22,85.31 22,82 L22,27 C22,23.69 24.69,21 28,21 Z" />
+        android:pathData="M27,20 L65,20 L83,38 L83,81 C83,85.42 79.42,89 75,89 L27,89 C22.58,89 19,85.42 19,81 L19,28 C19,23.58 22.58,20 27,20 Z" />
 
-    <!-- Folded corner triangle -->
+    <!-- Folded corner with warm amber tint -->
     <path
-        android:fillColor="#FDE68A"
-        android:pathData="M63,21 L80,38 L66,38 C64.34,38 63,36.66 63,35 Z" />
+        android:fillColor="#FDE047"
+        android:pathData="M65,20 L83,38 L69,38 C66.79,38 65,36.21 65,34 Z" />
 
-    <!-- Accent gold bar at top of sheet -->
+    <!-- Sleek Modern Bold "E" monogram -->
+    <path
+        android:fillColor="#111827"
+        android:pathData="M30,34 L54,34 L54,39 L36,39 L36,44.5 L51,44.5 L51,49.5 L36,49.5 L36,55.5 L55,55.5 L55,60.5 L30,60.5 Z" />
+
+    <!-- Golden accent dot beside E -->
     <path
         android:fillColor="#F59E0B"
-        android:pathData="M30,30 L54,30 C55.1,30 56,30.9 56,32 C56,33.1 55.1,34 54,34 L30,34 C28.9,34 28,33.1 28,32 C28,30.9 28.9,30 30,30 Z" />
+        android:pathData="M66,56.5 A4,4 0 1,1 58,56.5 A4,4 0 1,1 66,56.5 Z" />
 
-    <!-- Stylized bold lowercase "e" -->
+    <!-- Sleek Dark Charcoal Pill Badge -->
     <path
-        android:fillColor="#1E293B"
-        android:pathData="M43.5,41 C37.2,41 33,45.2 33,51 C33,56.8 37.3,60.8 43.8,60.8 C47.7,60.8 50.8,59.2 52.5,56.8 L49.1,54.4 C47.9,55.9 46.1,56.8 43.9,56.8 C40.5,56.8 38.3,55.0 37.8,52.3 L53.4,52.3 C53.5,51.7 53.6,51.0 53.6,50.3 C53.6,44.7 49.5,41 43.5,41 Z M38.0,49.0 C38.5,46.4 40.6,44.8 43.5,44.8 C46.4,44.8 48.4,46.4 48.8,49.0 Z" />
+        android:fillColor="#111827"
+        android:pathData="M27,65 L75,65 C77.76,65 80,67.24 80,70 L80,78 C80,80.76 77.76,83 75,83 L27,83 C24.24,83 22,80.76 22,78 L22,70 C22,67.24 24.24,65 27,65 Z" />
 
-    <!-- Golden dot accent next to e -->
-    <path
-        android:fillColor="#F59E0B"
-        android:pathData="M61,54.5 A3.5,3.5 0 1,1 54,54.5 A3.5,3.5 0 1,1 61,54.5 Z" />
-
-    <!-- Deep Charcoal Pill Badge for "PDF" -->
-    <path
-        android:fillColor="#1E293B"
-        android:pathData="M29,65 L73,65 C75.76,65 78,67.24 78,70 L78,78 C78,80.76 75.76,83 73,83 L29,83 C26.24,83 24,80.76 24,78 L24,70 C24,67.24 26.24,65 29,65 Z" />
-
-    <!-- Bold Yellow "P" -->
+    <!-- Crisp Bright Yellow "P" -->
     <path
         android:fillColor="#FDE047"
-        android:pathData="M32,69 L38.5,69 C41.6,69 43.4,70.7 43.4,73.1 C43.4,75.6 41.6,77.2 38.5,77.2 L35.2,77.2 L35.2,80 L32,80 Z M35.2,71.4 L35.2,74.8 L38.1,74.8 C39.5,74.8 40.3,74.1 40.3,73.1 C40.3,72.0 39.5,71.4 38.1,71.4 Z" />
+        android:pathData="M32,69 L38.6,69 C41.8,69 43.7,70.7 43.7,73.1 C43.7,75.6 41.8,77.2 38.6,77.2 L35.2,77.2 L35.2,80 L32,80 Z M35.2,71.4 L35.2,74.8 L38.2,74.8 C39.7,74.8 40.5,74.1 40.5,73.1 C40.5,72.0 39.7,71.4 38.2,71.4 Z" />
 
-    <!-- Bold Yellow "D" -->
+    <!-- Crisp Bright Yellow "D" -->
     <path
         android:fillColor="#FDE047"
-        android:pathData="M46,69 L51.4,69 C55.2,69 57.6,71.1 57.6,74.5 C57.6,77.9 55.2,80 51.4,80 L46,80 Z M49.2,71.5 L49.2,77.5 L51.3,77.5 C53.3,77.5 54.4,76.3 54.4,74.5 C54.4,72.7 53.3,71.5 51.3,71.5 Z" />
+        android:pathData="M46.5,69 L51.9,69 C55.7,69 58.1,71.1 58.1,74.5 C58.1,77.9 55.7,80 51.9,80 L46.5,80 Z M49.7,71.5 L49.7,77.5 L51.8,77.5 C53.8,77.5 54.9,76.3 54.9,74.5 C54.9,72.7 53.8,71.5 51.8,71.5 Z" />
 
-    <!-- Bold Yellow "F" -->
+    <!-- Crisp Bright Yellow "F" -->
     <path
         android:fillColor="#FDE047"
-        android:pathData="M60.2,69 L70.2,69 L70.2,71.5 L63.4,71.5 L63.4,73.7 L69.2,73.7 L69.2,76.1 L63.4,76.1 L63.4,80 L60.2,80 Z" />
+        android:pathData="M61,69 L71,69 L71,71.5 L64.2,71.5 L64.2,73.7 L70,73.7 L70,76.1 L64.2,76.1 L64.2,80 L61,80 Z" />
 </vector>
