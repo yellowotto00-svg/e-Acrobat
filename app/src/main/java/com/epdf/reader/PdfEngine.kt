@@ -1,0 +1,187 @@
+package com.epdf.reader
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.File
+
+class PdfEngine(val file: File) : Closeable {
+    private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    private val renderer: PdfRenderer = PdfRenderer(pfd)
+    private val renderMutex = Mutex()
+    private val textMutex = Mutex()
+
+    val pageCount: Int = renderer.pageCount
+
+    // Default aspect ratio sampled from page 0 so placeholders match exact height immediately
+    val defaultAspectRatio: Float = runCatching {
+        if (pageCount > 0) {
+            renderer.openPage(0).use { p ->
+                (p.width.toFloat() / maxOf(1, p.height).toFloat()).coerceIn(0.45f, 2.2f)
+            }
+        } else 0.707f
+    }.getOrDefault(0.707f)
+
+    // 64 MB RAM cache holding ~20+ fast RGB_565 pages simultaneously
+    private val fastCache = object : LruCache<Int, Bitmap>(64 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    // Separate small cache for crisp high-DPI zoomed page (holds 2 zoomed pages)
+    private val hdCache = object : LruCache<Int, Bitmap>(48 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    // Lazy single persistent PDDocument opened ONLY when user long-presses or copies text
+    private var pdfBoxDoc: PDDocument? = null
+    private val wordCache = LruCache<Int, List<PdfWordBox>>(24)
+
+    fun getCachedFastPage(pageIndex: Int): Bitmap? = fastCache.get(pageIndex)
+    fun getCachedHdPage(pageIndex: Int): Bitmap? = hdCache.get(pageIndex)
+
+    suspend fun renderPage(pageIndex: Int, targetWidthPx: Int, highRes: Boolean = false): Bitmap? {
+        if (pageIndex !in 0 until pageCount) return null
+        val cache = if (highRes) hdCache else fastCache
+        cache.get(pageIndex)?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            cache.get(pageIndex)?.let { return@withContext it }
+            renderMutex.withLock {
+                cache.get(pageIndex)?.let { return@withLock it }
+                runCatching {
+                    renderer.openPage(pageIndex).use { page ->
+                        val ratio = page.height.toFloat() / maxOf(1, page.width)
+                        val w = targetWidthPx.coerceIn(720, if (highRes) 2160 else 1180)
+                        val h = (w * ratio).toInt().coerceAtLeast(100)
+                        val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        argb.eraseColor(AndroidColor.WHITE)
+                        page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val finalBmp = if (!highRes) {
+                            val rgb = argb.copy(Bitmap.Config.RGB_565, false)
+                            if (rgb != null) {
+                                argb.recycle()
+                                rgb
+                            } else argb
+                        } else {
+                            argb
+                        }
+                        cache.put(pageIndex, finalBmp)
+                        finalBmp
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
+    private fun ensurePdfBoxDoc(): PDDocument? {
+        if (pdfBoxDoc == null) {
+            pdfBoxDoc = runCatching {
+                PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+            }.getOrNull()
+        }
+        return pdfBoxDoc
+    }
+
+    suspend fun getPageWords(pageIndex: Int): List<PdfWordBox> {
+        if (pageIndex !in 0 until pageCount) return emptyList()
+        wordCache.get(pageIndex)?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            wordCache.get(pageIndex)?.let { return@withContext it }
+            textMutex.withLock {
+                wordCache.get(pageIndex)?.let { return@withLock it }
+                val doc = ensurePdfBoxDoc() ?: return@withLock emptyList()
+                val words = runCatching { extractWordsFromDoc(doc, pageIndex + 1) }.getOrDefault(emptyList())
+                wordCache.put(pageIndex, words)
+                words
+            }
+        }
+    }
+
+    suspend fun getPageFullText(pageIndex: Int): String {
+        val words = getPageWords(pageIndex)
+        if (words.isEmpty()) return ""
+        return words.groupBy { it.lineIndex }
+            .toSortedMap()
+            .values
+            .joinToString("\n") { line -> line.joinToString(" ") { it.text } }
+    }
+
+    private fun extractWordsFromDoc(doc: PDDocument, pageOneBased: Int): List<PdfWordBox> {
+        val result = mutableListOf<PdfWordBox>()
+        val targetPage = pageOneBased.coerceIn(1, maxOf(1, doc.numberOfPages))
+        val pdPage = doc.getPage(targetPage - 1)
+        val box = pdPage.cropBox ?: pdPage.mediaBox
+        val pageW = box.width.coerceAtLeast(1f)
+        val pageH = box.height.coerceAtLeast(1f)
+        var currentLine = 0
+
+        val stripper = object : PDFTextStripper() {
+            override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+                if (textPositions.isEmpty()) return
+                var i = 0
+                while (i < textPositions.size) {
+                    while (i < textPositions.size && textPositions[i].unicode.isBlank()) i++
+                    if (i >= textPositions.size) break
+                    val sb = StringBuilder()
+                    var minX = Float.MAX_VALUE; var maxX = Float.MIN_VALUE
+                    var minY = Float.MAX_VALUE; var maxY = Float.MIN_VALUE
+                    while (i < textPositions.size && !textPositions[i].unicode.isBlank()) {
+                        val tp = textPositions[i]
+                        sb.append(tp.unicode)
+                        val tx = tp.xDirAdj
+                        val tyBottom = tp.yDirAdj
+                        val th = tp.heightDir.coerceAtLeast(tp.fontSizeInPt.coerceAtLeast(6f))
+                        val tyTop = tyBottom - th
+                        val tw = tp.widthDirAdj.coerceAtLeast(2f)
+                        if (tx < minX) minX = tx
+                        if (tx + tw > maxX) maxX = tx + tw
+                        if (tyTop < minY) minY = tyTop
+                        if (tyBottom > maxY) maxY = tyBottom
+                        i++
+                    }
+                    val word = sb.toString().trim()
+                    if (word.isNotEmpty() && maxX > minX) {
+                        result.add(
+                            PdfWordBox(
+                                text = word,
+                                xFrac = (minX / pageW).coerceIn(0f, 0.99f),
+                                yFrac = (minY / pageH).coerceIn(0f, 0.99f),
+                                wFrac = ((maxX - minX) / pageW).coerceIn(0.008f, 1f),
+                                hFrac = ((maxY - minY) / pageH).coerceIn(0.008f, 0.25f),
+                                lineIndex = currentLine
+                            )
+                        )
+                    }
+                }
+                currentLine++
+            }
+        }
+        stripper.sortByPosition = true
+        stripper.startPage = targetPage
+        stripper.endPage = targetPage
+        stripper.getText(doc)
+        return result
+    }
+
+    override fun close() {
+        fastCache.evictAll()
+        hdCache.evictAll()
+        wordCache.evictAll()
+        runCatching { pdfBoxDoc?.close() }
+        pdfBoxDoc = null
+        runCatching { renderer.close() }
+        runCatching { pfd.close() }
+    }
+}
