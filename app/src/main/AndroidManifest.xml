@@ -5,7 +5,7 @@
         android:allowBackup="true"
         android:largeHeap="true"
         android:icon="@drawable/ic_epdf"
-        android:label="e PDF"
+        android:label="Engin PDF"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
