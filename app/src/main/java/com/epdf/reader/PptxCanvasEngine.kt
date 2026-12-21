@@ -1418,47 +1418,4 @@ object PptxCanvasEngine {
         }.getOrNull()
     }
 
-    fun renderDeckToHtml(file: File, maxSlides: Int = 100): String {
-        val sb = StringBuilder()
-        sb.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>*{box-sizing:border-box}body{margin:0;background:#111827;font-family:sans-serif;padding:16px}.slide{position:relative;width:100%;max-width:1280px;aspect-ratio:16/9;margin:0 auto 24px;overflow:hidden;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.35)}.el{position:absolute;overflow:hidden;user-select:text;-webkit-user-select:text}.el img{width:100%;height:100%;object-fit:fill;display:block}.el p{margin:0 0 4px;line-height:1.25}.arrow{position:absolute;inset:0;width:100%;height:100%}</style></head><body>")
-        fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-        fun cssColor(c: Color): String { val a = (c.alpha * 255).toInt().coerceIn(0, 255); val r = (c.red * 255).toInt().coerceIn(0, 255); val g = (c.green * 255).toInt().coerceIn(0, 255); val b = (c.blue * 255).toInt().coerceIn(0, 255); return "rgba(" + r + "," + g + "," + b + "," + (a / 255f) + ")" }
-        ZipFile(file).use { zip ->
-            val size = readSlideSize(zip)
-            val nums = ArrayList<Int>()
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) { val nm = entries.nextElement().name; if (nm.startsWith("ppt/slides/slide", true) && nm.endsWith(".xml", true)) { nm.substring(16, nm.length - 4).toIntOrNull()?.let { nums.add(it) } } }
-            nums.sort()
-            for (n in nums.take(maxSlides.coerceAtLeast(1))) {
-                val slide = loadSlide(zip, n, size.first, size.second)
-                sb.append("<section class=\"slide\" data-slide=\"" + slide.slideNumber + "\" style=\"background:" + cssColor(slide.backgroundColor) + ";\">")
-                slide.backgroundBitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;\" alt=\"\"/>") }
-                for (el in slide.elements.sortedBy { it.zOrder }) {
-                    val rot = if (el.rotDeg != 0f) "transform:rotate(" + el.rotDeg + "deg);transform-origin:center center;" else ""
-                    val bg = el.bgColor?.let { "background:" + cssColor(it) + ";" } ?: ""
-                    val brd = el.borderColor?.let { "border:" + el.borderWidthPt + "px solid " + cssColor(it) + ";" } ?: ""
-                    val rad = if (el.shapeKind == "oval") "border-radius:50%;" else if (el.shapeKind == "roundRect") "border-radius:10px;" else ""
-                    sb.append("<div class=\"el\" style=\"left:" + (el.xFrac * 100f) + "%;top:" + (el.yFrac * 100f) + "%;width:" + (el.wFrac * 100f) + "%;height:" + (el.hFrac * 100f) + "%;" + bg + brd + rad + rot + "\">")
-                    if (el.shapeKind == "downArrow" || el.shapeKind == "upArrow" || el.shapeKind == "leftArrow" || el.shapeKind == "rightArrow") {
-                        val pts = when (el.shapeKind) { "downArrow" -> "35,0 65,0 65,55 95,55 50,100 5,55 35,55"; "upArrow" -> "50,0 95,45 65,45 65,100 35,100 35,45 5,45"; "leftArrow" -> "0,50 45,5 45,35 100,35 100,65 45,65 45,95"; else -> "0,35 55,35 55,5 100,50 55,95 55,65 0,65" }
-                        sb.append("<svg class=\"arrow\" viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\"><polygon points=\"" + pts + "\" fill=\"" + (el.bgColor?.let { cssColor(it) } ?: "#2563eb") + "\"/></svg>")
-                    }
-                    el.bitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" alt=\"\"/>") }
-                    for (para in el.paragraphs) {
-                        val al = when (para.align) { "ctr" -> "center"; "r" -> "right"; "just" -> "justify"; else -> "left" }
-                        sb.append("<p style=\"text-align:" + al + ";\">")
-                        if (para.bullet.isNotEmpty()) sb.append(esc(para.bullet) + " ")
-                        for (run in para.runs) {
-                            sb.append("<span style=\"font-size:" + run.fontSizePt + "pt;font-weight:" + (if (run.bold) "700" else "400") + ";font-style:" + (if (run.italic) "italic" else "normal") + ";color:" + cssColor(run.color) + ";\">" + esc(run.text) + "</span>")
-                        }
-                        sb.append("</p>")
-                    }
-                    sb.append("</div>")
-                }
-                sb.append("</section>")
-            }
-        }
-        sb.append("</body></html>")
-        return sb.toString()
-    }
 }
