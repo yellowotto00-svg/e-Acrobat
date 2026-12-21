@@ -1107,14 +1107,14 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                                     offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
                                 } else { offsetX = 0f; offsetY = 0f }
                                 event.changes.forEach { it.consume() }
-                            } else if (pressedCount == 1 && scale > 1.05f) {
+                            } else if (pressedCount == 1 && scale > 1.05f && selPageIdx < 0) {
                                 val pan = event.calculatePan()
                                 val maxX = screenWidthPx * (scale - 1f) * 0.55f
                                 val maxY = screenHeightPx * (scale - 1f) * 0.45f
-                                val prevY = offsetY
+                                if (kotlin.math.abs(pan.x) > 4f || kotlin.math.abs(pan.y) > 4f) {
                                 offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
                                 offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
-                                if (kotlin.math.abs(pan.x) > 1.5f || kotlin.math.abs(offsetY - prevY) > 0.5f) {
+                                // consume pan movement
                                     event.changes.forEach { it.consume() }
                                 }
                             }
@@ -1136,7 +1136,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                             PdfPageCard(
                                 engine = engine!!,
                                 pageIndex = pageIndex,
-                                isHdZoom = (scale > 1.65f && pageIndex == currentPage - 1),
+                                isHdZoom = (scale > 1.2f && kotlin.math.abs(pageIndex - (currentPage - 1)) <= 1),
                                 colorFilter = if (nightReading) ColorFilter.colorMatrix(invertMatrix) else null,
                                 isSelectionPage = (selPageIdx == pageIndex),
                                 selWords = if (selPageIdx == pageIndex) selWords else emptyList(),
@@ -1277,7 +1277,7 @@ private fun PdfPageCard(
     LaunchedEffect(pageIndex, isHdZoom) {
         bitmap = engine.renderPage(
             pageIndex = pageIndex,
-            targetWidthPx = if (isHdZoom) 2048 else 1080,
+            targetWidthPx = if (isHdZoom) 2600 else 1440,
             highRes = isHdZoom
         )
     }
