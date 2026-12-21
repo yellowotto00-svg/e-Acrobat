@@ -1418,7 +1418,7 @@ val haptic = LocalHapticFeedback.current
                                     if (dragHandle == 1) {
                                         if (hit != latestStart) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); latestOnUpdate(hit, latestEnd) }
                                     } else {
-                                        latestOnUpdate(latestStart, hit)
+                                        if (hit != latestEnd) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); latestOnUpdate(latestStart, hit) }
                                     }
                                 }
                             }
@@ -1440,7 +1440,7 @@ val haptic = LocalHapticFeedback.current
                 Canvas(modifier = Modifier.matchParentSize()) {
                     for (b in searchHighlightBoxes) { drawRect(color = Color(0x66FACC15), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
 for (b in activeSearchBoxes) { drawRect(color = Color(0x99F59E0B), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
-                    f (isSelectionPage && selStart >= 0 && selEnd >= 0 && selWords.isNotEmpty()) {
+                    if (isSelectionPage && selStart >= 0 && selEnd >= 0 && selWords.isNotEmpty()) {
                         val a = minOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
                         val b = maxOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
                         for (i in a..b) {
@@ -1452,55 +1452,31 @@ for (b in activeSearchBoxes) { drawRect(color = Color(0x99F59E0B), topLeft = Off
                             )
                         }
                         val handleColor = Color(0xFF2563EB)
-                        val radius = (10.dp / safeScale).toPx()
-                        val stemWidth = 2.dp.toPx()
-                        val ringWidth = 1.8.dp.toPx()
+                        val dropRadius = (8.5.dp / safeScale).toPx()
+                        val dropTipOffset = (12.dp / safeScale).toPx()
+                        val stemWidth = (2.dp / safeScale).toPx()
+                        val outlineWidth = (1.5.dp / safeScale).toPx()
+
+                        fun drawTeardropHandle(x: Float, yTop: Float, yBottom: Float) {
+                            drawLine(color = handleColor, start = Offset(x, yTop), end = Offset(x, yBottom), strokeWidth = stemWidth)
+                            val tipY = yBottom
+                            val centerY = yBottom + dropTipOffset
+                            val path = Path().apply {
+                                moveTo(x, tipY)
+                                cubicTo(x + dropRadius * 0.9f, tipY + dropTipOffset * 0.45f, x + dropRadius, centerY - dropRadius * 0.25f, x + dropRadius, centerY)
+                                cubicTo(x + dropRadius, centerY + dropRadius * 0.58f, x + dropRadius * 0.55f, centerY + dropRadius, x, centerY + dropRadius)
+                                cubicTo(x - dropRadius * 0.55f, centerY + dropRadius, x - dropRadius, centerY + dropRadius * 0.58f, x - dropRadius, centerY)
+                                cubicTo(x - dropRadius, centerY - dropRadius * 0.25f, x - dropRadius * 0.9f, tipY + dropTipOffset * 0.45f, x, tipY)
+                                close()
+                            }
+                            drawPath(path = path, color = handleColor)
+                            drawPath(path = path, color = Color.White, style = Stroke(width = outlineWidth))
+                        }
 
                         val sw = selWords[a]
-                        val sx = sw.xFrac * size.width
-                        val syTop = sw.yFrac * size.height
-                        val sy = (sw.yFrac + sw.hFrac) * size.height
-                        drawLine(
-                            color = handleColor,
-                            start = Offset(sx, syTop),
-                            end = Offset(sx, sy + (12.dp / latestZoomScale).toPx()),
-                            strokeWidth = stemWidth
-                        )
-                        val sCenter = Offset(sx, sy + (12.dp / latestZoomScale).toPx())
-                        drawCircle(
-                            color = handleColor,
-                            radius = radius,
-                            center = sCenter
-                        )
-                        drawCircle(
-                            color = Color.White,
-                            radius = radius,
-                            center = sCenter,
-                            style = Stroke(width = ringWidth)
-                        )
-
+                        drawTeardropHandle(x = sw.xFrac * size.width, yTop = sw.yFrac * size.height, yBottom = (sw.yFrac + sw.hFrac) * size.height)
                         val ew = selWords[b]
-                        val ex = (ew.xFrac + ew.wFrac) * size.width
-                        val eyTop = ew.yFrac * size.height
-                        val ey = (ew.yFrac + ew.hFrac) * size.height
-                        drawLine(
-                            color = handleColor,
-                            start = Offset(ex, eyTop),
-                            end = Offset(ex, ey + (12.dp / latestZoomScale).toPx()),
-                            strokeWidth = stemWidth
-                        )
-                        val eCenter = Offset(ex, ey + (12.dp / latestZoomScale).toPx())
-                        drawCircle(
-                            color = handleColor,
-                            radius = radius,
-                            center = eCenter
-                        )
-                        drawCircle(
-                            color = Color.White,
-                            radius = radius,
-                            center = eCenter,
-                            style = Stroke(width = ringWidth)
-                        )
+                        drawTeardropHandle(x = (ew.xFrac + ew.wFrac) * size.width, yTop = ew.yFrac * size.height, yBottom = (ew.yFrac + ew.hFrac) * size.height)
                     }
                 }
             }
