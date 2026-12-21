@@ -33,13 +33,13 @@ class PdfEngine(val file: File) : Closeable {
         } else 0.707f
     }.getOrDefault(0.707f)
 
-    // 80 MB RAM cache holding ~20+ fast RGB_565 pages simultaneously
-    private val fastCache = object : LruCache<Int, Bitmap>(80 * 1024) {
+    // 96 MB RAM cache holding crisp ARGB_8888 pages simultaneously
+    private val fastCache = object : LruCache<Int, Bitmap>(96 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     // Separate small cache for crisp high-DPI zoomed page (holds 2 zoomed pages)
-    private val hdCache = object : LruCache<Int, Bitmap>(64 * 1024) {
+    private val hdCache = object : LruCache<Int, Bitmap>(72 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
@@ -62,22 +62,13 @@ class PdfEngine(val file: File) : Closeable {
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
                         val ratio = page.height.toFloat() / maxOf(1, page.width)
-                        val w = targetWidthPx.coerceIn(1080, if (highRes) 2600 else 1480)
+                        val w = targetWidthPx.coerceIn(1200, if (highRes) 2880 else 1560)
                         val h = (w * ratio).toInt().coerceAtLeast(100)
                         val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         argb.eraseColor(AndroidColor.WHITE)
                         page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        val finalBmp = if (!highRes) {
-                            val rgb = argb.copy(Bitmap.Config.RGB_565, false)
-                            if (rgb != null) {
-                                argb.recycle()
-                                rgb
-                            } else argb
-                        } else {
-                            argb
-                        }
-                        cache.put(pageIndex, finalBmp)
-                        finalBmp
+                        cache.put(pageIndex, argb)
+                        argb
                     }
                 }.getOrNull()
             }
@@ -116,6 +107,26 @@ class PdfEngine(val file: File) : Closeable {
             .toSortedMap()
             .values
             .joinToString("\n") { line -> line.joinToString(" ") { it.text } }
+    }
+
+    data class SearchHit(val pageIndex: Int, val boxes: List<PdfWordBox>)
+
+    suspend fun searchPages(query: String): List<SearchHit> {
+        val needle = query.trim().lowercase(java.util.Locale("tr"))
+        if (needle.length < 2) return emptyList()
+        return withContext(Dispatchers.IO) {
+            val hits = mutableListOf<SearchHit>()
+            val limit = minOf(pageCount, 500)
+            for (p in 0 until limit) {
+                val words = getPageWords(p)
+                if (words.isEmpty()) continue
+                val matched = words.filter { it.text.lowercase(java.util.Locale("tr")).contains(needle) }
+                if (matched.isNotEmpty()) {
+                    hits.add(SearchHit(p, matched))
+                }
+            }
+            hits
+        }
     }
 
     private fun extractWordsFromDoc(doc: PDDocument, pageOneBased: Int): List<PdfWordBox> {
