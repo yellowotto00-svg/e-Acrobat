@@ -35,6 +35,8 @@ import android.util.Base64
 import android.util.LruCache
 import android.util.Xml
 import android.webkit.WebView
+import android.webkit.JavascriptInterface
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -1266,6 +1268,11 @@ private fun PdfPageCard(
     onDoubleTapZoom: () -> Unit
 ) {
     var bitmap by remember(pageIndex, isHdZoom) { mutableStateOf<Bitmap?>(null) }
+    val latestWords by rememberUpdatedState(selWords)
+    val latestStart by rememberUpdatedState(selStart)
+    val latestEnd by rememberUpdatedState(selEnd)
+    val latestOnUpdate by rememberUpdatedState(onUpdateSelection)
+    val latestOnClear by rememberUpdatedState(onClearSelection)
 
     LaunchedEffect(pageIndex, isHdZoom) {
         bitmap = engine.renderPage(
@@ -1306,51 +1313,55 @@ private fun PdfPageCard(
                         onTap = { if (isSelectionPage) onClearSelection() }
                     )
                 }
-            val dragModifier = if (isSelectionPage && selWords.isNotEmpty() && selStart >= 0 && selEnd >= 0) {
-                baseModifier.pointerInput(pageIndex, selWords.size, selStart, selEnd) {
-                    var dragMode = 0
-                    detectDragGestures(
-                        onDragStart = { pos ->
-                            val a = minOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
-                            val b = maxOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val sx = selWords[a].xFrac * w
-                            val sy = (selWords[a].yFrac + selWords[a].hFrac) * h
-                            val ex = (selWords[b].xFrac + selWords[b].wFrac) * w
-                            val ey = (selWords[b].yFrac + selWords[b].hFrac) * h
-                            val dsx = pos.x - sx
-                            val dsy = pos.y - sy
-                            val dex = pos.x - ex
-                            val dey = pos.y - ey
-                            val distStart = dsx * dsx + dsy * dsy
-                            val distEnd = dex * dex + dey * dey
-                            val touchRadius = 56.dp.toPx()
-                            val maxDist = touchRadius * touchRadius
-                            dragMode = when {
-                                distStart <= maxDist && distStart <= distEnd -> 1
-                                distEnd <= maxDist -> 2
-                                else -> 0
-                            }
-                        },
-                        onDragEnd = { dragMode = 0 },
-                        onDragCancel = { dragMode = 0 },
-                        onDrag = { change, _ ->
-                            if (dragMode != 0) {
+            val dragModifier = if (isSelectionPage) {
+                baseModifier.pointerInput(pageIndex, isSelectionPage) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val words = latestWords
+                        val sIdx = latestStart
+                        val eIdx = latestEnd
+                        if (words.isEmpty() || sIdx < 0 || eIdx < 0) return@awaitEachGesture
+                        val a = minOf(sIdx, eIdx).coerceIn(0, words.lastIndex)
+                        val b = maxOf(sIdx, eIdx).coerceIn(0, words.lastIndex)
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val sx = words[a].xFrac * w
+                        val sy = (words[a].yFrac + words[a].hFrac) * h + 14.dp.toPx()
+                        val ex = (words[b].xFrac + words[b].wFrac) * w
+                        val ey = (words[b].yFrac + words[b].hFrac) * h + 14.dp.toPx()
+                        val dsx = down.position.x - sx
+                        val dsy = down.position.y - sy
+                        val dex = down.position.x - ex
+                        val dey = down.position.y - ey
+                        val dStart = dsx * dsx + dsy * dsy
+                        val dEnd = dex * dex + dey * dey
+                        val maxDist = 44.dp.toPx() * 44.dp.toPx()
+                        val dragHandle = when {
+                            dStart <= maxDist && dStart <= dEnd -> 1
+                            dEnd <= maxDist -> 2
+                            else -> 0
+                        }
+                        if (dragHandle == 0) return@awaitEachGesture
+                        down.consume()
+                        do {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change != null && change.pressed) {
                                 change.consume()
-                                val nx = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                val ny = (change.position.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                val idx = findNearestWordIndex(selWords, nx, ny)
-                                if (idx >= 0) {
-                                    if (dragMode == 1) {
-                                        onUpdateSelection(idx, selEnd)
+                                val pos = change.position
+                                val nx = (pos.x / w).coerceIn(0f, 1f)
+                                val ny = ((pos.y - 16.dp.toPx()) / h).coerceIn(0f, 1f)
+                                val hit = findNearestWordIndex(latestWords, nx, ny)
+                                if (hit >= 0) {
+                                    if (dragHandle == 1) {
+                                        latestOnUpdate(hit, latestEnd)
                                     } else {
-                                        onUpdateSelection(selStart, idx)
+                                        latestOnUpdate(latestStart, hit)
                                     }
                                 }
                             }
-                        }
-                    )
+                        } while (event.changes.any { it.pressed })
+                    }
                 }
             } else {
                 baseModifier
@@ -1377,8 +1388,9 @@ private fun PdfPageCard(
                             )
                         }
                         val handleColor = Color(0xFF2563EB)
-                        val radius = 10.dp.toPx()
-                        val stemWidth = 2.5.dp.toPx()
+                        val radius = 11.dp.toPx()
+                        val stemWidth = 2.dp.toPx()
+                        val ringWidth = 1.8.dp.toPx()
 
                         val sw = selWords[a]
                         val sx = sw.xFrac * size.width
@@ -1387,13 +1399,20 @@ private fun PdfPageCard(
                         drawLine(
                             color = handleColor,
                             start = Offset(sx, syTop),
-                            end = Offset(sx, sy + radius * 0.6f),
+                            end = Offset(sx, sy + 14.dp.toPx()),
                             strokeWidth = stemWidth
                         )
+                        val sCenter = Offset(sx, sy + 14.dp.toPx())
                         drawCircle(
                             color = handleColor,
                             radius = radius,
-                            center = Offset(sx - radius * 0.3f, sy + radius * 1.1f)
+                            center = sCenter
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = radius,
+                            center = sCenter,
+                            style = Stroke(width = ringWidth)
                         )
 
                         val ew = selWords[b]
@@ -1403,13 +1422,20 @@ private fun PdfPageCard(
                         drawLine(
                             color = handleColor,
                             start = Offset(ex, eyTop),
-                            end = Offset(ex, ey + radius * 0.6f),
+                            end = Offset(ex, ey + 14.dp.toPx()),
                             strokeWidth = stemWidth
                         )
+                        val eCenter = Offset(ex, ey + 14.dp.toPx())
                         drawCircle(
                             color = handleColor,
                             radius = radius,
-                            center = Offset(ex + radius * 0.3f, ey + radius * 1.1f)
+                            center = eCenter
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = radius,
+                            center = eCenter,
+                            style = Stroke(width = ringWidth)
                         )
                     }
                 }
@@ -1849,25 +1875,18 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var selectedSheet by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var zoomFactor by remember { mutableFloatStateOf(1f) }
+    var selectedCellRef by remember { mutableStateOf("A1") }
+    var selectedCellValue by remember { mutableStateOf("") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedKey by remember { mutableStateOf("") }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val clipboard = LocalClipboardManager.current
-    var selectedRow by remember { mutableIntStateOf(0) }
-    var selectedCol by remember { mutableIntStateOf(0) }
-    fun colIndexToName(index: Int): String {
-        var n = index
-        val sb = StringBuilder()
-        while (n >= 0) {
-            sb.append(('A' + (n % 26)))
-            n = (n / 26) - 1
-        }
-        return sb.reverse().toString()
-    }
 
     LaunchedEffect(file.absolutePath) {
         try {
             workbook = withContext(Dispatchers.IO) { ExcelEngine.parse(file, fileName) }
         } catch (e: Exception) {
-            errorMsg = "Excel dosyası okunamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+            errorMsg = "Excel dosyası okunamadı: " + (e.localizedMessage ?: "Bilinmeyen hata")
         }
     }
 
@@ -1886,7 +1905,8 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                 actions = {
                     if (searchOpen) IconButton(onClick = { searchOpen = false; query = "" }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
                     else {
-                        IconButton(onClick = { zoomFactor = if (zoomFactor >= 1.35f) 0.85f else zoomFactor + 0.25f }) { Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır") }
+                        IconButton(onClick = { webViewRef?.zoomIn() }) { Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır") }
+                        IconButton(onClick = { webViewRef?.zoomOut() }) { Icon(Icons.Default.ZoomOut, contentDescription = "Uzaklaştır") }
                         IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
                         IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
                     }
@@ -1897,7 +1917,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
             val sheets = workbook?.sheets.orEmpty()
             if (sheets.isNotEmpty()) {
                 ScrollableTabRow(selectedTabIndex = selectedSheet.coerceIn(0, sheets.lastIndex), edgePadding = 12.dp) {
-                    sheets.forEachIndexed { idx, sheet -> Tab(selected = selectedSheet == idx, onClick = { selectedSheet = idx; selectedRow = 0; selectedCol = 0 }, text = { Text(sheet.name, maxLines = 1) }) }
+                    sheets.forEachIndexed { idx, sheet -> Tab(selected = selectedSheet == idx, onClick = { selectedSheet = idx; selectedCellRef = "A1"; selectedCellValue = "" }, text = { Text(sheet.name, maxLines = 1) }) }
                 }
             }
         }
@@ -1906,64 +1926,73 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
                 workbook == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                
                 workbook!!.sheets.isEmpty() -> Text("Bu Excel dosyasında sayfa bulunamadı.", modifier = Modifier.align(Alignment.Center).padding(24.dp))
                 else -> {
-                    val sheet = workbook!!.sheets[selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)]
-                    val hScroll = rememberScrollState()
-                        val excelListState = rememberLazyListState()
-                    val qLower = query.trim().lowercase()
-                    val colW = (124 * zoomFactor).dp
-                    val fontSp = (12.5f * zoomFactor).sp
+                    val safeIdx = selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)
+                    val sheet = workbook!!.sheets[safeIdx]
+                    val loadKey = safeIdx.toString() + "|" + query
                     Column(modifier = Modifier.fillMaxSize()) {
-                        val selCellText = sheet.rows.getOrNull(selectedRow)?.getOrNull(selectedCol)?.text.orEmpty()
-                        val selAddr = "${colIndexToName(selectedCol)}${selectedRow + 1}"
                         Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth().border(0.5.dp, Color(0xFFCBD5E1))) {
                             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Surface(color = Color(0xFFE2E8F0), shape = RoundedCornerShape(4.dp)) {
-                                    Text(selAddr, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkDark, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    Text(selectedCellRef.ifEmpty { "A1" }, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkDark, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                 }
                                 Text("fx", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold, color = ExcelAccent, fontSize = 13.sp)
                                 SelectionContainer(modifier = Modifier.weight(1f)) {
-                                    Text(selCellText.ifEmpty { " " }, fontSize = 12.5.sp, color = InkDark, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(selectedCellValue.ifEmpty { " " }, fontSize = 12.5.sp, color = InkDark, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
-                                TextButton(onClick = { if (selCellText.isNotEmpty()) clipboard.setText(AnnotatedString(selCellText)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                                TextButton(onClick = { if (selectedCellValue.isNotEmpty()) clipboard.setText(AnnotatedString(selectedCellValue)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                                     Text("Kopyala", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandTeal)
                                 }
                             }
                         }
-                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll).background(Color(0xFFECFDF5))) {
-                            Box(Modifier.width(46.dp).height(32.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("#", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, color = TextSlate) }
-                            for (c in 0 until sheet.colCount) {
-                                val cwDp = ((sheet.colWidthsDp.getOrNull(c)?.toFloat() ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
-                                Box(Modifier.width(cwDp).height(32.dp).background(if (c == selectedCol) BrandTealSoft else Color.Transparent).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text(colIndexToName(c), fontWeight = FontWeight.Bold, color = ExcelAccent, style = MaterialTheme.typography.labelMedium) }
-                            }
-                        }
-                        Box(modifier = Modifier.fillMaxSize()) {
-                                LazyColumn(state = excelListState, modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(sheet.rows) { rowIdx, row ->
-                                Row(modifier = Modifier.horizontalScroll(hScroll).background(if (rowIdx == 0) Color(0xFFF8FAFC) else Color.White)) {
-                                    Box(Modifier.width(46.dp).heightIn(min = 34.dp).background(if (rowIdx == selectedRow) BrandTealSoft else Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("${rowIdx + 1}", style = MaterialTheme.typography.labelSmall, color = TextSlate, fontWeight = if (rowIdx == selectedRow) FontWeight.Bold else FontWeight.Normal) }
-                                    row.forEachIndexed { colIdx, cell ->
-                                        val cwDp = ((sheet.colWidthsDp.getOrNull(colIdx)?.toFloat() ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
-                                        val hit = qLower.isNotEmpty() && cell.text.lowercase().contains(qLower)
-                                        val isSelected = rowIdx == selectedRow && colIdx == selectedCol
-                                        val isNum = cell.text.isNotBlank() && cell.text.replace(",", ".").replace(" ", "").replace("₺", "").replace("%", "").toDoubleOrNull() != null
-                                        val bg = when { hit -> Color(0xFFFEF08A); cell.bgColor != null -> cell.bgColor; else -> Color.Transparent }
-                                        Box(Modifier.width(cwDp).heightIn(min = 34.dp).background(bg).border(if (isSelected) 2.dp else 0.5.dp, if (isSelected) BrandTeal else Color(0xFFCBD5E1)).clickable { selectedRow = rowIdx; selectedCol = colIdx }.padding(horizontal = 8.dp, vertical = 5.dp), contentAlignment = if (isNum) Alignment.CenterEnd else Alignment.CenterStart) {
-                                            Text(cell.text, fontSize = fontSp, fontWeight = if (rowIdx == 0) FontWeight.Bold else FontWeight.Normal, textAlign = if (isNum) TextAlign.End else TextAlign.Start, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
-                                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.setSupportZoom(true)
+                                        settings.builtInZoomControls = true
+                                        settings.displayZoomControls = false
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = false
+                                        isFocusable = true
+                                        isFocusableInTouchMode = true
+                                        isLongClickable = true
+                                        addJavascriptInterface(
+                                            object {
+                                                @JavascriptInterface
+                                                fun onCellSelected(ref: String, text: String) {
+                                                    mainHandler.post {
+                                                        selectedCellRef = ref
+                                                        selectedCellValue = text
+                                                    }
+                                                }
+                                            },
+                                            "ExcelBridge"
+                                        )
+                                        webViewRef = this
+                                        lastLoadedKey = loadKey
+                                        loadDataWithBaseURL(null, ExcelEngine.renderSheetToHtml(sheet, query), "text/html", "UTF-8", null)
+                                    }
+                                },
+                                update = { webView ->
+                                    webViewRef = webView
+                                    if (lastLoadedKey != loadKey) {
+                                        lastLoadedKey = loadKey
+                                        webView.loadDataWithBaseURL(null, ExcelEngine.renderSheetToHtml(sheet, query), "text/html", "UTF-8", null)
                                     }
                                 }
-                            }
+                            )
+                            WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
                         }
-                                FastScrollbar(listState = excelListState, itemCount = sheet.rows.size, labelPrefix = "Satır", modifier = Modifier.align(Alignment.CenterEnd))
-                            }
                     }
                 }
             }
         }
     }
+}
 }
 
 @Composable
