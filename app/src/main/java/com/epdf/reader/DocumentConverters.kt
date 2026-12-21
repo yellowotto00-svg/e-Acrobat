@@ -21,6 +21,7 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -28,7 +29,83 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
+data class PdfWordBox(
+    val text: String,
+    val xFrac: Float,
+    val yFrac: Float,
+    val wFrac: Float,
+    val hFrac: Float,
+    val lineIndex: Int
+)
+
 object DocumentConverters {
+
+    fun getConvertedDir(context: Context): File =
+        File(context.filesDir, "converted").apply { mkdirs() }
+
+    fun listConvertedFiles(context: Context): List<File> =
+        getConvertedDir(context).listFiles()
+            ?.filter { it.isFile && it.length() > 0L }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+
+    fun extractPdfPageWords(pdfFile: File, pageOneBased: Int): List<PdfWordBox> {
+        val result = mutableListOf<PdfWordBox>()
+        PDDocument.load(pdfFile).use { doc ->
+            val targetPage = pageOneBased.coerceIn(1, maxOf(1, doc.numberOfPages))
+            val pdPage = doc.getPage(targetPage - 1)
+            val box = pdPage.cropBox ?: pdPage.mediaBox
+            val pageW = box.width.coerceAtLeast(1f)
+            val pageH = box.height.coerceAtLeast(1f)
+            var currentLine = 0
+            val stripper = object : PDFTextStripper() {
+                override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+                    if (textPositions.isEmpty()) return
+                    var i = 0
+                    while (i < textPositions.size) {
+                        while (i < textPositions.size && textPositions[i].unicode.isBlank()) i++
+                        if (i >= textPositions.size) break
+                        val sb = StringBuilder()
+                        var minX = Float.MAX_VALUE; var maxX = Float.MIN_VALUE
+                        var minY = Float.MAX_VALUE; var maxY = Float.MIN_VALUE
+                        while (i < textPositions.size && !textPositions[i].unicode.isBlank()) {
+                            val tp = textPositions[i]
+                            sb.append(tp.unicode)
+                            val tx = tp.xDirAdj
+                            val tyBottom = tp.yDirAdj
+                            val th = tp.heightDir.coerceAtLeast(tp.fontSizeInPt.coerceAtLeast(6f))
+                            val tyTop = tyBottom - th
+                            val tw = tp.widthDirAdj.coerceAtLeast(2f)
+                            if (tx < minX) minX = tx
+                            if (tx + tw > maxX) maxX = tx + tw
+                            if (tyTop < minY) minY = tyTop
+                            if (tyBottom > maxY) maxY = tyBottom
+                            i++
+                        }
+                        val word = sb.toString().trim()
+                        if (word.isNotEmpty() && maxX > minX) {
+                            result.add(
+                                PdfWordBox(
+                                    text = word,
+                                    xFrac = (minX / pageW).coerceIn(0f, 0.99f),
+                                    yFrac = (minY / pageH).coerceIn(0f, 0.99f),
+                                    wFrac = ((maxX - minX) / pageW).coerceIn(0.01f, 1f),
+                                    hFrac = ((maxY - minY) / pageH).coerceIn(0.01f, 0.25f),
+                                    lineIndex = currentLine
+                                )
+                            )
+                        }
+                    }
+                    currentLine++
+                }
+            }
+            stripper.sortByPosition = true
+            stripper.startPage = targetPage
+            stripper.endPage = targetPage
+            stripper.getText(doc)
+        }
+        return result
+    }
 
     fun extractPdfPageText(pdfFile: File, pageNumber1Based: Int): String {
         return PDDocument.load(pdfFile).use { doc ->
@@ -186,11 +263,11 @@ object DocumentConverters {
                 val slide = PptxCanvasEngine.loadSlide(zf, sNum, sw, sh)
                 val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, idx + 1).create())
                 val canvas = page.canvas
-                canvas.drawColor(AndroidColor.WHITE)
-                slide.bgBitmap?.let { bmp ->
+                canvas.drawColor(slide.backgroundColor)
+                slide.backgroundBitmap?.let { bmp ->
                     canvas.drawBitmap(bmp, null, Rect(0, 0, pageW, pageH), null)
                 }
-                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.BLACK; textSize = 13f }
+                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
                 slide.elements.forEach { el ->
                     val left = (el.xFrac * pageW).toInt()
                     val top = (el.yFrac * pageH).toInt()
@@ -199,13 +276,26 @@ object DocumentConverters {
                     el.bitmap?.let { bmp ->
                         canvas.drawBitmap(bmp, null, Rect(left, top, right, bottom), null)
                     }
-                    if (el.textLines.isNotEmpty()) {
-                        val txt = el.textLines.joinToString("\n") { it.text }
-                        val layout = StaticLayout.Builder.obtain(txt, 0, txt.length, paint, (right - left).coerceAtLeast(40)).build()
-                        canvas.save()
-                        canvas.translate(left.toFloat(), top.toFloat())
-                        layout.draw(canvas)
-                        canvas.restore()
+                    if (el.paragraphs.isNotEmpty()) {
+                        var cursorY = top.toFloat()
+                        val boxW = (right - left).coerceAtLeast(40)
+                        for (para in el.paragraphs) {
+                            val firstRun = para.runs.firstOrNull() ?: continue
+                            val lineStr = para.bullet + para.runs.joinToString("") { it.text }
+                            if (lineStr.isBlank()) {
+                                cursorY += 10f
+                                continue
+                            }
+                            paint.color = firstRun.color
+                            paint.textSize = (firstRun.fontSizePt * (pageW / slide.slideWidthPt)).coerceIn(10f, 64f)
+                            paint.isFakeBoldText = firstRun.bold
+                            val layout = StaticLayout.Builder.obtain(lineStr, 0, lineStr.length, paint, boxW).build()
+                            canvas.save()
+                            canvas.translate(left.toFloat(), cursorY)
+                            layout.draw(canvas)
+                            canvas.restore()
+                            cursorY += layout.height + 2f
+                        }
                     }
                 }
                 doc.finishPage(page)
@@ -242,27 +332,29 @@ object DocumentConverters {
         return outPdf
     }
 
-    fun pdfToImages(context: Context, pdfFile: File): Int {
-        var count = 0
+    fun pdfToImages(context: Context, pdfFile: File): List<File> {
+        val savedFiles = mutableListOf<File>()
+        val outDir = getConvertedDir(context)
         ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { renderer ->
                 val limit = renderer.pageCount.coerceAtMost(30)
                 for (i in 0 until limit) {
                     renderer.openPage(i).use { page ->
-                        val bmp = Bitmap.createBitmap(1240, (1240f * page.height / maxOf(1, page.width)).toInt(), Bitmap.Config.ARGB_8888)
+                        val targetW = 1440
+                        val targetH = (targetW.toFloat() * page.height / maxOf(1, page.width)).toInt().coerceAtLeast(1)
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         bmp.eraseColor(AndroidColor.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        val tmp = File(context.cacheDir, "${pdfFile.nameWithoutExtension}_sayfa_${i + 1}.png")
-                        FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+                        val localPng = File(outDir, "${pdfFile.nameWithoutExtension}_sayfa_${i + 1}.png")
+                        FileOutputStream(localPng).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
                         bmp.recycle()
-                        saveFileToDownloads(context, tmp, "image/png")
-                        tmp.delete()
-                        count++
+                        saveFileToDownloads(context, localPng, "image/png")
+                        savedFiles.add(localPng)
                     }
                 }
             }
         }
-        return count
+        return savedFiles
     }
 
     fun mergePdfs(pdfFiles: List<File>, outPdf: File): File {
