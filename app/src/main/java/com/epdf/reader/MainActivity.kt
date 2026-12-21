@@ -1084,7 +1084,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                         modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
                     ) {
                         items(pageCount) { pageIndex ->
-                            BoxWithConstraints(
+                            PdfPageCard(
                                 file = file,
                                 renderer = renderer!!,
                                 pageIndex = pageIndex,
