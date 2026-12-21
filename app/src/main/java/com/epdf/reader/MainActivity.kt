@@ -44,6 +44,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1100,6 +1101,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                         }
                     }
 
+                    FastScrollbar(listState = listState, itemCount = pageCount, labelPrefix = "Sayfa", modifier = Modifier.align(Alignment.CenterEnd))
                     Column(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1386,6 +1388,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                             PositionedSlideCard(zipFile!!, idx + 1, slideNums.size, slideNum, slideSize.first, slideSize.second, slideCache)
                         }
                     }
+                    FastScrollbar(listState = listState, itemCount = slideNums.size, labelPrefix = "Slayt", modifier = Modifier.align(Alignment.CenterEnd))
                     Surface(
                         onClick = { showJumpDialog = true },
                         shape = RoundedCornerShape(24.dp),
@@ -1555,7 +1558,7 @@ private fun PositionedSlideCard(
                                         val annotated = buildAnnotatedString {
                                             if (para.bullet.isNotEmpty()) append("${para.bullet} ")
                                             para.runs.forEach { run ->
-                                                val spSize = with(density) { (run.fontSizePt * ptToDp * 0.88f).coerceAtLeast(4.2f).dp.toSp() }
+                                                val spSize = with(density) { (run.fontSizePt * ptToDp * 0.84f).coerceAtLeast(4.2f).dp.toSp() }
                                                 withStyle(
                                                     SpanStyle(
                                                         color = run.color,
@@ -1626,6 +1629,8 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(file.absolutePath, darkReading) {
         htmlContent = null; errorMsg = null
@@ -1657,7 +1662,8 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
                         IconButton(onClick = { searchOpen = false; searchQuery = ""; webViewRef?.clearMatches() }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
                     } else {
                         IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
-                        IconButton(onClick = { darkReading = !darkReading }) { Icon(if (darkReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Tema") }
+                        IconButton(onClick = { val wv = webViewRef; if (wv != null) { wv.evaluateJavascript("window.getSelection().toString()") { sel -> val cleanSel = try { if (sel != null && sel != "null") org.json.JSONTokener(sel).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanSel.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanSel)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } else { wv.evaluateJavascript("document.body.innerText") { full -> val cleanFull = try { if (full != null && full != "null") org.json.JSONTokener(full).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanFull.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanFull)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } } } } } }) { Icon(Icons.Default.ContentCopy, contentDescription = "Kopyala") }
+                                        IconButton(onClick = { darkReading = !darkReading }) { Icon(if (darkReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Tema") }
                         IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
                     }
                 }
@@ -1676,13 +1682,21 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
                             settings.displayZoomControls = false
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
-                            settings.javaScriptEnabled = false
+                            settings.javaScriptEnabled = true
+                                    isFocusable = true
+                                    isFocusableInTouchMode = true
+                                    isLongClickable = true
+                                    isVerticalScrollBarEnabled = true
+                                    settings.setSupportZoom(true)
+                                    settings.builtInZoomControls = true
+                                    settings.displayZoomControls = false
                             settings.allowFileAccess = false
                             webViewRef = this
                         }
                     },
                     update = { wv -> wv.loadDataWithBaseURL(null, htmlContent!!, "text/html", "UTF-8", null) }
                 )
+                WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
             }
         }
     }
@@ -1758,6 +1772,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                 else -> {
                     val sheet = workbook!!.sheets[selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)]
                     val hScroll = rememberScrollState()
+                        val excelListState = rememberLazyListState()
                     val qLower = query.trim().lowercase()
                     val colW = (124 * zoomFactor).dp
                     val fontSp = (12.5f * zoomFactor).sp
@@ -1785,7 +1800,8 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                 Box(Modifier.width(cwDp).height(32.dp).background(if (c == selectedCol) BrandTealSoft else Color.Transparent).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text(colIndexToName(c), fontWeight = FontWeight.Bold, color = ExcelAccent, style = MaterialTheme.typography.labelMedium) }
                             }
                         }
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(state = excelListState, modifier = Modifier.fillMaxSize()) {
                             itemsIndexed(sheet.rows) { rowIdx, row ->
                                 Row(modifier = Modifier.horizontalScroll(hScroll).background(if (rowIdx == 0) Color(0xFFF8FAFC) else Color.White)) {
                                     Box(Modifier.width(46.dp).heightIn(min = 34.dp).background(if (rowIdx == selectedRow) BrandTealSoft else Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("${rowIdx + 1}", style = MaterialTheme.typography.labelSmall, color = TextSlate, fontWeight = if (rowIdx == selectedRow) FontWeight.Bold else FontWeight.Normal) }
@@ -1802,9 +1818,152 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                 }
                             }
                         }
+                                FastScrollbar(listState = excelListState, itemCount = sheet.rows.size, labelPrefix = "Satır", modifier = Modifier.align(Alignment.CenterEnd))
+                            }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FastScrollbar(
+    listState: LazyListState,
+    itemCount: Int,
+    labelPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    if (itemCount <= 1) return
+    val scope = rememberCoroutineScope()
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+    val currentIdx = listState.firstVisibleItemIndex.coerceIn(0, itemCount - 1)
+    val fraction = if (isDragging) dragFraction else (currentIdx.toFloat() / (itemCount - 1).coerceAtLeast(1))
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = modifier.fillMaxHeight().width(28.dp).padding(vertical = 8.dp)
+    ) {
+        val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val thumbH = with(density) { 46.dp.toPx() }
+        val thumbW = with(density) { (if (isDragging) 10.dp else 6.dp).toPx() }
+        val travel = (maxH - thumbH).coerceAtLeast(1f)
+        val thumbTop = (fraction * travel).coerceIn(0f, travel)
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(itemCount) {
+                    detectTapGestures { pos ->
+                        val targetIdx = ((pos.y / maxH) * (itemCount - 1)).toInt().coerceIn(0, itemCount - 1)
+                        scope.launch { listState.scrollToItem(targetIdx) }
+                    }
+                }
+                .pointerInput(itemCount) {
+                    detectVerticalDragGestures(
+                        onDragStart = { pos ->
+                            isDragging = true
+                            val f = (pos.y / maxH).coerceIn(0f, 1f)
+                            dragFraction = f
+                            val targetIdx = (f * (itemCount - 1)).toInt().coerceIn(0, itemCount - 1)
+                            scope.launch { listState.scrollToItem(targetIdx) }
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            val f = (change.position.y / maxH).coerceIn(0f, 1f)
+                            dragFraction = f
+                            val targetIdx = (f * (itemCount - 1)).toInt().coerceIn(0, itemCount - 1)
+                            scope.launch { listState.scrollToItem(targetIdx) }
+                        }
+                    )
+                }
+        ) {
+            val left = size.width - thumbW - with(density) { 2.dp.toPx() }
+            drawRoundRect(
+                color = BrandTeal,
+                topLeft = Offset(left, thumbTop),
+                size = Size(thumbW, thumbH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(thumbW / 2f, thumbW / 2f)
+            )
+        }
+        if (isDragging) {
+            val bubbleY = with(density) { (thumbTop + thumbH / 2f - 16.dp.toPx()).coerceAtLeast(0f).toDp() }
+            Surface(
+                color = Color(0xFF1E293B),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-32).dp, y = bubbleY)
+            ) {
+                Text(
+                    text = labelPrefix + " " + (currentIdx + 1) + " / " + itemCount,
+                    color = BrandTeal,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebViewFastScrollbar(
+    webViewProvider: () -> WebView?,
+    modifier: Modifier = Modifier
+) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = modifier.fillMaxHeight().width(28.dp).padding(vertical = 8.dp)
+    ) {
+        val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val thumbH = with(density) { 46.dp.toPx() }
+        val thumbW = with(density) { (if (isDragging) 10.dp else 6.dp).toPx() }
+        val travel = (maxH - thumbH).coerceAtLeast(1f)
+        val thumbTop = (dragFraction * travel).coerceIn(0f, travel)
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { pos ->
+                        val f = (pos.y / maxH).coerceIn(0f, 1f)
+                        dragFraction = f
+                        val wv = webViewProvider() ?: return@detectTapGestures
+                        val maxScroll = (wv.contentHeight * wv.scale - wv.height).coerceAtLeast(0f)
+                        wv.scrollTo(0, (f * maxScroll).toInt())
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { pos ->
+                            isDragging = true
+                            val f = (pos.y / maxH).coerceIn(0f, 1f)
+                            dragFraction = f
+                            val wv = webViewProvider() ?: return@detectVerticalDragGestures
+                            val maxScroll = (wv.contentHeight * wv.scale - wv.height).coerceAtLeast(0f)
+                            wv.scrollTo(0, (f * maxScroll).toInt())
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            val f = (change.position.y / maxH).coerceIn(0f, 1f)
+                            dragFraction = f
+                            val wv = webViewProvider() ?: return@detectVerticalDragGestures
+                            val maxScroll = (wv.contentHeight * wv.scale - wv.height).coerceAtLeast(0f)
+                            wv.scrollTo(0, (f * maxScroll).toInt())
+                        }
+                    )
+                }
+        ) {
+            val left = size.width - thumbW - with(density) { 2.dp.toPx() }
+            drawRoundRect(
+                color = BrandTeal,
+                topLeft = Offset(left, thumbTop),
+                size = Size(thumbW, thumbH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(thumbW / 2f, thumbW / 2f)
+            )
         }
     }
 }
