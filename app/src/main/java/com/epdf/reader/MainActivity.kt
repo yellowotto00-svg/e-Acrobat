@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -186,7 +188,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        PDFBoxResourceLoader.init(applicationContext)
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { PDFBoxResourceLoader.init(applicationContext) } }
         captureIncomingIntent(intent)
         setContent {
             MaterialTheme(
@@ -448,9 +450,9 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                             RecentDoc(out.absolutePath, out.name, DocType.PDF, out.length(), System.currentTimeMillis()) to "Sunum PDF olarak Downloads/ePDF klasörüne kaydedildi."
                         }
                         ConverterAction.EXCEL_TO_PDF -> {
-                            val wb = XlsxParser.parse(srcFile, src.name)
+                            val wb = ExcelEngine.parse(srcFile, src.name)
                             val lines = wb.sheets.flatMap { s ->
-                                listOf("=== ${s.name} ===") + s.rows.map { r -> r.joinToString("  |  ") }
+                                listOf("=== ${s.name} ===") + s.rows.map { r -> r.joinToString("  |  ") { it.text } }
                             }
                             val out = DocumentConverters.textToPdf(base, lines, File(outDir, "${base}.pdf"))
                             DocumentConverters.saveFileToDownloads(context, out, "application/pdf")
@@ -582,7 +584,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                     ) { Text("ePDF", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp) }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("e PDF", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = InkDark)
+                        Text("Engin PDF", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = InkDark)
                         Text("Çevrimdışı Belge & Dönüştürme Stüdyosu", fontSize = 12.sp, color = TextSlate)
                     }
                     Surface(shape = RoundedCornerShape(20.dp), color = BrandTealSoft) {
@@ -967,10 +969,8 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
     var showJumpDialog by remember { mutableStateOf(false) }
     val renderMutex = remember { Mutex() }
 
-    val wordCache = remember(file.absolutePath) { LruCache<Int, List<PdfWordBox>>(24) }
-    var selPageIdx by remember { mutableIntStateOf(-1) }
-    var selRange by remember { mutableStateOf<IntRange?>(null) }
-    var selWordsOnPage by remember { mutableStateOf<List<PdfWordBox>>(emptyList()) }
+    var textSelectPage by remember { mutableStateOf<Int?>(null) }
+    var pageTextContent by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
 
     val pageCache = remember(file.absolutePath) {
@@ -989,7 +989,6 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
         }
         onDispose {
             pageCache.evictAll()
-            wordCache.evictAll()
             runCatching { renderer?.close() }
             runCatching { pfd?.close() }
         }
@@ -1000,35 +999,17 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
         ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
     }
 
-    fun findClosestWordIndex(words: List<PdfWordBox>, nx: Float, ny: Float): Int {
-        if (words.isEmpty()) return -1
-        val exactIdx = words.indexOfFirst { w ->
-            nx in (w.xFrac - 0.015f)..(w.xFrac + w.wFrac + 0.015f) &&
-                ny in (w.yFrac - 0.012f)..(w.yFrac + w.hFrac + 0.012f)
-        }
-        if (exactIdx >= 0) return exactIdx
-        var bestIdx = -1
-        var bestDist = Float.MAX_VALUE
-        words.forEachIndexed { idx, w ->
-            val cx = w.xFrac + w.wFrac * 0.5f
-            val cy = w.yFrac + w.hFrac * 0.5f
-            val dx = nx - cx
-            val dy = (ny - cy) * 2.2f
-            val d = dx * dx + dy * dy
-            if (d < bestDist) {
-                bestDist = d
-                bestIdx = idx
+    fun openTextSelect(targetPage: Int) {
+        val safePage = targetPage.coerceIn(1, maxOf(1, pageCount))
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        textSelectPage = safePage
+        pageTextContent = null
+        scope.launch {
+            pageTextContent = withContext(Dispatchers.IO) {
+                runCatching { DocumentConverters.extractPdfPageText(file, safePage) }.getOrDefault("")
             }
         }
-        return if (bestDist < 0.04f) bestIdx else -1
     }
-
-    val selectedWordsList: List<PdfWordBox> = remember(selPageIdx, selRange, selWordsOnPage) {
-        val r = selRange
-        if (selPageIdx < 0 || r == null || selWordsOnPage.isEmpty()) emptyList()
-        else selWordsOnPage.slice(r.first.coerceIn(0, selWordsOnPage.lastIndex)..r.last.coerceIn(0, selWordsOnPage.lastIndex))
-    }
-    val selectedText = remember(selectedWordsList) { selectedWordsList.joinToString(" ") { it.text } }
 
     Scaffold(
         topBar = {
@@ -1042,19 +1023,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
                 actions = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            val txt = withContext(Dispatchers.IO) {
-                                runCatching { DocumentConverters.extractPdfPageText(file, currentPage) }.getOrDefault("")
-                            }
-                            if (txt.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(txt))
-                                copiedNotice = "Sayfa $currentPage metni panoya kopyalandı"
-                            } else {
-                                copiedNotice = "Bu sayfada seçilebilir metin bulunamadı."
-                            }
-                        }
-                    }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metni Kopyala", tint = BrandTeal) }
+                    IconButton(onClick = { openTextSelect(currentPage) }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metin Seç", tint = BrandTeal) }
                     IconButton(onClick = { nightReading = !nightReading }) {
                         Icon(if (nightReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Gece Modu")
                     }
@@ -1120,50 +1089,11 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                                 targetWidthPx = (screenWidthPx * 2.0f).toInt().coerceIn(1080, 2200),
                                 renderMutex = renderMutex,
                                 cache = pageCache,
-                                wordCache = wordCache,
-                                selectedWords = if (selPageIdx == pageIndex) selectedWordsList else emptyList(),
                                 colorFilter = if (nightReading) ColorFilter.colorMatrix(invertMatrix) else null,
                                 onDoubleTapZoom = {
                                     if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.3f }
                                 },
-                                onWordLongPress = { pIdx, nx, ny ->
-                                    scope.launch {
-                                        val words = withContext(Dispatchers.IO) {
-                                            wordCache.get(pIdx) ?: runCatching {
-                                                DocumentConverters.extractPdfPageWords(file, pIdx + 1)
-                                            }.getOrDefault(emptyList()).also { wordCache.put(pIdx, it) }
-                                        }
-                                        val hitIdx = findClosestWordIndex(words, nx, ny)
-                                        if (hitIdx >= 0) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            selPageIdx = pIdx
-                                            selWordsOnPage = words
-                                            selRange = hitIdx..hitIdx
-                                            val wordText = words[hitIdx].text
-                                            clipboard.setText(AnnotatedString(wordText))
-                                            copiedNotice = "Kopyalandı: \"$wordText\""
-                                        } else {
-                                            copiedNotice = "Bu noktada seçilebilir metin bulunamadı."
-                                        }
-                                    }
-                                },
-                                onWordTap = { pIdx, nx, ny ->
-                                    val activeRange = selRange
-                                    if (selPageIdx == pIdx && activeRange != null && selWordsOnPage.isNotEmpty()) {
-                                        val hitIdx = findClosestWordIndex(selWordsOnPage, nx, ny)
-                                        if (hitIdx >= 0) {
-                                            val newRange = minOf(activeRange.first, hitIdx)..maxOf(activeRange.first, hitIdx)
-                                            selRange = newRange
-                                            val joined = selWordsOnPage.slice(newRange).joinToString(" ") { it.text }
-                                            clipboard.setText(AnnotatedString(joined))
-                                            copiedNotice = "Kopyalandı (${newRange.last - newRange.first + 1} kelime)"
-                                        } else {
-                                            selRange = null; selPageIdx = -1; selWordsOnPage = emptyList(); copiedNotice = null
-                                        }
-                                    } else {
-                                        selRange = null; selPageIdx = -1; selWordsOnPage = emptyList(); copiedNotice = null
-                                    }
-                                }
+                                onLongPress = { pIdx -> openTextSelect(pIdx + 1) }
                             )
                         }
                     }
@@ -1173,7 +1103,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (selRange != null || copiedNotice != null) {
+                        if (copiedNotice != null) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = Color(0xF51E1B18),
@@ -1185,46 +1115,8 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = if (selectedText.isNotBlank()) selectedText else copiedNotice.orEmpty(),
-                                        color = Color(0xFFFEF3C7),
-                                        fontSize = 12.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (selRange != null && selWordsOnPage.isNotEmpty()) {
-                                        TextButton(
-                                            onClick = {
-                                                val firstIdx = selRange!!.first.coerceIn(0, selWordsOnPage.lastIndex)
-                                                val targetLine = selWordsOnPage[firstIdx].lineIndex
-                                                val lineIndices = selWordsOnPage.withIndex().filter { it.value.lineIndex == targetLine }.map { it.index }
-                                                if (lineIndices.isNotEmpty()) {
-                                                    val newRange = lineIndices.first()..lineIndices.last()
-                                                    selRange = newRange
-                                                    val lineText = selWordsOnPage.slice(newRange).joinToString(" ") { it.text }
-                                                    clipboard.setText(AnnotatedString(lineText))
-                                                    copiedNotice = "Satır panoya kopyalandı"
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Text("Satırı Seç", color = Color(0xFFFBBF24), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(selectedText))
-                                                copiedNotice = "Panoya kopyalandı"
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Text("Kopyala", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { selRange = null; selPageIdx = -1; selWordsOnPage = emptyList(); copiedNotice = null },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
+                                    Text(copiedNotice.orEmpty(), color = Color(0xFFFEF3C7), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { copiedNotice = null }, modifier = Modifier.size(28.dp)) {
                                         Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color(0xFFFEF3C7), modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -1251,6 +1143,46 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                     }
                 }
             }
+
+            val selPage = textSelectPage
+            if (selPage != null) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color.White) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Surface(color = Color(0xFFF8FAFC), shadowElevation = 2.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Sayfa $selPage — Seç & Kopyala", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = InkDark, modifier = Modifier.weight(1f))
+                                TextButton(
+                                    onClick = {
+                                        val txt = pageTextContent.orEmpty()
+                                        if (txt.isNotBlank()) {
+                                            clipboard.setText(AnnotatedString(txt))
+                                            copiedNotice = "Sayfa $selPage metni panoya kopyalandı"
+                                        }
+                                    }
+                                ) { Text("Tümünü Kopyala", color = BrandTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                                Button(
+                                    onClick = { textSelectPage = null; pageTextContent = null },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandTeal),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) { Text("PDF'e Dön", color = Color.White, fontSize = 12.sp) }
+                            }
+                        }
+                        val content = pageTextContent
+                        when {
+                            content == null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BrandTeal) }
+                            content.isBlank() -> Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text("Bu sayfada seçilebilir metin bulunamadı.", color = TextSlate) }
+                            else -> SelectionContainer(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+                                Text(text = content, fontSize = 15.5.sp, lineHeight = 24.sp, color = InkDark)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         }
     }
 
@@ -1279,11 +1211,8 @@ private fun PdfPageCard(
     targetWidthPx: Int,
     renderMutex: Mutex,
     cache: LruCache<Int, Bitmap>,
-    wordCache: LruCache<Int, List<PdfWordBox>>,
-    selectedWords: List<PdfWordBox>,
     colorFilter: ColorFilter?,
-    onWordLongPress: (pageIndex: Int, nx: Float, ny: Float) -> Unit,
-    onWordTap: (pageIndex: Int, nx: Float, ny: Float) -> Unit,
+    onLongPress: (pageIndex: Int) -> Unit,
     onDoubleTapZoom: () -> Unit
 ) {
     var bitmap by remember(pageIndex) { mutableStateOf(cache.get(pageIndex)) }
@@ -1314,20 +1243,7 @@ private fun PdfPageCard(
                     .pointerInput(pageIndex) {
                         detectTapGestures(
                             onDoubleTap = { onDoubleTapZoom() },
-                            onLongPress = { pos ->
-                                onWordLongPress(
-                                    pageIndex,
-                                    pos.x / size.width.coerceAtLeast(1),
-                                    pos.y / size.height.coerceAtLeast(1)
-                                )
-                            },
-                            onTap = { pos ->
-                                onWordTap(
-                                    pageIndex,
-                                    pos.x / size.width.coerceAtLeast(1),
-                                    pos.y / size.height.coerceAtLeast(1)
-                                )
-                            }
+                            onLongPress = { onLongPress(pageIndex) }
                         )
                     }
             ) {
@@ -1338,15 +1254,7 @@ private fun PdfPageCard(
                     colorFilter = colorFilter,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    selectedWords.forEach { w ->
-                        drawRect(
-                            color = Color(0x66F59E0B),
-                            topLeft = Offset(w.xFrac * size.width, w.yFrac * size.height),
-                            size = Size(w.wFrac * size.width, w.hFrac * size.height)
-                        )
-                    }
-                }
+                
             }
         } else {
             Box(modifier = Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(strokeWidth = 2.5.dp) }
@@ -1596,6 +1504,7 @@ private fun PositionedSlideCard(
                             "roundrect", "round_rect", "rounded" -> RoundedCornerShape(6.dp)
                             "ellipse", "circle", "oval" -> CircleShape
                             "diamond" -> diamondShape
+                            "arrow" -> GenericShape { size, _ -> moveTo(0f, size.height * 0.2f); lineTo(size.width * 0.78f, size.height * 0.2f); lineTo(size.width * 0.78f, 0f); lineTo(size.width, size.height * 0.5f); lineTo(size.width * 0.78f, size.height); lineTo(size.width * 0.78f, size.height * 0.8f); lineTo(0f, size.height * 0.8f); close() }
                             else -> androidx.compose.ui.graphics.RectangleShape
                         }
                         val showBox = el.paragraphs.isNotEmpty() || el.bgColor != null || el.borderColor != null
@@ -1604,7 +1513,8 @@ private fun PositionedSlideCard(
                                 .offset(x = ex, y = ey)
                                 .size(width = ew, height = eh)
                                 .then(if (showBox && el.bgColor != null) Modifier.clip(shape).background(el.bgColor) else Modifier)
-                                .then(if (showBox && el.borderColor != null) Modifier.border(strokeWidthDp, el.borderColor, shape) else Modifier)
+                                .then(if (showBox && el.borderColor != null) Modifier.border(strokeWidthDp, el.borderColor, shape) else Modifier),
+                            contentAlignment = if (el.verticalCenter) Alignment.Center else Alignment.TopStart
                         ) {
                             el.bitmap?.let { bmp ->
                                 Image(
@@ -1616,7 +1526,7 @@ private fun PositionedSlideCard(
                             }
                             if (el.paragraphs.isNotEmpty()) {
                                 Column(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 1.dp),
+                                    modifier = Modifier.fillMaxSize().padding(if (el.wFrac < 0.16f || el.hFrac < 0.12f) 1.dp else 3.dp),
                                     verticalArrangement = Arrangement.Center
                                 ) {
                                     el.paragraphs.forEach { para ->
@@ -1628,7 +1538,7 @@ private fun PositionedSlideCard(
                                         val annotated = buildAnnotatedString {
                                             if (para.bullet.isNotEmpty()) append("${para.bullet} ")
                                             para.runs.forEach { run ->
-                                                val spSize = with(density) { (run.fontSizePt * ptToDp).coerceAtLeast(4.5f).dp.toSp() }
+                                                val spSize = with(density) { (run.fontSizePt * ptToDp * 0.88f).coerceAtLeast(4.2f).dp.toSp() }
                                                 withStyle(
                                                     SpanStyle(
                                                         color = run.color,
@@ -1645,6 +1555,9 @@ private fun PositionedSlideCard(
                                             Text(
                                                 text = annotated,
                                                 textAlign = align,
+                                                softWrap = true,
+                                                overflow = TextOverflow.Visible,
+                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                         }
@@ -1767,10 +1680,22 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var zoomFactor by remember { mutableFloatStateOf(1f) }
+    val clipboard = LocalClipboardManager.current
+    var selectedRow by remember { mutableIntStateOf(0) }
+    var selectedCol by remember { mutableIntStateOf(0) }
+    fun colIndexToName(index: Int): String {
+        var n = index
+        val sb = StringBuilder()
+        while (n >= 0) {
+            sb.append(('A' + (n % 26)))
+            n = (n / 26) - 1
+        }
+        return sb.reverse().toString()
+    }
 
     LaunchedEffect(file.absolutePath) {
         try {
-            workbook = withContext(Dispatchers.IO) { XlsxParser.parse(file, fileName) }
+            workbook = withContext(Dispatchers.IO) { ExcelEngine.parse(file, fileName) }
         } catch (e: Exception) {
             errorMsg = "Excel dosyası okunamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
         }
@@ -1800,9 +1725,9 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
         },
         bottomBar = {
             val sheets = workbook?.sheets.orEmpty()
-            if (sheets.size > 1) {
+            if (sheets.isNotEmpty()) {
                 ScrollableTabRow(selectedTabIndex = selectedSheet.coerceIn(0, sheets.lastIndex), edgePadding = 12.dp) {
-                    sheets.forEachIndexed { idx, sheet -> Tab(selected = selectedSheet == idx, onClick = { selectedSheet = idx }, text = { Text(sheet.name, maxLines = 1) }) }
+                    sheets.forEachIndexed { idx, sheet -> Tab(selected = selectedSheet == idx, onClick = { selectedSheet = idx; selectedRow = 0; selectedCol = 0 }, text = { Text(sheet.name, maxLines = 1) }) }
                 }
             }
         }
@@ -1820,20 +1745,41 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                     val colW = (124 * zoomFactor).dp
                     val fontSp = (12.5f * zoomFactor).sp
                     Column(modifier = Modifier.fillMaxSize()) {
+                        val selCellText = sheet.rows.getOrNull(selectedRow)?.getOrNull(selectedCol)?.text.orEmpty()
+                        val selAddr = "${colIndexToName(selectedCol)}${selectedRow + 1}"
+                        Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth().border(0.5.dp, Color(0xFFCBD5E1))) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(color = Color(0xFFE2E8F0), shape = RoundedCornerShape(4.dp)) {
+                                    Text(selAddr, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkDark, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                }
+                                Text("fx", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold, color = ExcelAccent, fontSize = 13.sp)
+                                SelectionContainer(modifier = Modifier.weight(1f)) {
+                                    Text(selCellText.ifEmpty { " " }, fontSize = 12.5.sp, color = InkDark, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton(onClick = { if (selCellText.isNotEmpty()) clipboard.setText(AnnotatedString(selCellText)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                                    Text("Kopyala", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandTeal)
+                                }
+                            }
+                        }
                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll).background(Color(0xFFECFDF5))) {
-                            Box(Modifier.width(46.dp).height(34.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("#", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium) }
+                            Box(Modifier.width(46.dp).height(32.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("#", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, color = TextSlate) }
                             for (c in 0 until sheet.columnCount) {
-                                Box(Modifier.width(colW).height(34.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text(XlsxParser.columnIndexToName(c), fontWeight = FontWeight.Bold, color = ExcelAccent, style = MaterialTheme.typography.labelMedium) }
+                                val cwDp = ((sheet.colWidthsDp.getOrNull(c) ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
+                                Box(Modifier.width(cwDp).height(32.dp).background(if (c == selectedCol) BrandTealSoft else Color.Transparent).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text(colIndexToName(c), fontWeight = FontWeight.Bold, color = ExcelAccent, style = MaterialTheme.typography.labelMedium) }
                             }
                         }
                         LazyColumn(modifier = Modifier.fillMaxSize()) {
                             itemsIndexed(sheet.rows) { rowIdx, row ->
                                 Row(modifier = Modifier.horizontalScroll(hScroll).background(if (rowIdx == 0) Color(0xFFF8FAFC) else Color.White)) {
-                                    Box(Modifier.width(46.dp).heightIn(min = 38.dp).background(Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFE2E8F0)), contentAlignment = Alignment.Center) { Text("${rowIdx + 1}", style = MaterialTheme.typography.labelSmall, color = TextSlate) }
-                                    row.forEach { cell ->
-                                        val hit = qLower.isNotEmpty() && cell.lowercase().contains(qLower)
-                                        Box(Modifier.width(colW).heightIn(min = 38.dp).background(if (hit) Color(0xFFFEF08A) else Color.Transparent).border(0.5.dp, Color(0xFFE2E8F0)).padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
-                                            Text(cell, fontSize = fontSp, fontWeight = if (rowIdx == 0) FontWeight.SemiBold else FontWeight.Normal, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    Box(Modifier.width(46.dp).heightIn(min = 34.dp).background(if (rowIdx == selectedRow) BrandTealSoft else Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) { Text("${rowIdx + 1}", style = MaterialTheme.typography.labelSmall, color = TextSlate, fontWeight = if (rowIdx == selectedRow) FontWeight.Bold else FontWeight.Normal) }
+                                    row.forEachIndexed { colIdx, cell ->
+                                        val cwDp = ((sheet.colWidthsDp.getOrNull(colIdx) ?: 124f) * zoomFactor).coerceAtLeast(64f).dp
+                                        val hit = qLower.isNotEmpty() && cell.text.lowercase().contains(qLower)
+                                        val isSelected = rowIdx == selectedRow && colIdx == selectedCol
+                                        val isNum = cell.text.isNotBlank() && cell.text.replace(",", ".").replace(" ", "").replace("₺", "").replace("%", "").toDoubleOrNull() != null
+                                        val bg = when { hit -> Color(0xFFFEF08A); cell.bgColor != null -> cell.bgColor; else -> Color.Transparent }
+                                        Box(Modifier.width(cwDp).heightIn(min = 34.dp).background(bg).border(if (isSelected) 2.dp else 0.5.dp, if (isSelected) BrandTeal else Color(0xFFCBD5E1)).clickable { selectedRow = rowIdx; selectedCol = colIdx }.padding(horizontal = 8.dp, vertical = 5.dp), contentAlignment = if (isNum) Alignment.CenterEnd else Alignment.CenterStart) {
+                                            Text(cell.text, fontSize = fontSp, fontWeight = if (rowIdx == 0) FontWeight.Bold else FontWeight.Normal, textAlign = if (isNum) TextAlign.End else TextAlign.Start, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
                                         }
                                     }
                                 }
