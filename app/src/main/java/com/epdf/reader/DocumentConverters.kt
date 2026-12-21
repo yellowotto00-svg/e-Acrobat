@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -15,13 +16,20 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.util.Xml
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -39,6 +47,27 @@ data class PdfWordBox(
 )
 
 object DocumentConverters {
+
+    private data class DocxRun(
+        val text: String,
+        val bold: Boolean = false,
+        val italic: Boolean = false,
+        val fontSizePt: Float? = null,
+        val colorInt: Int? = null
+    )
+
+    private data class DocxParagraph(
+        val style: String?,
+        val align: Layout.Alignment,
+        val isBullet: Boolean,
+        val runs: List<DocxRun>,
+        val imageRIds: List<String>
+    )
+
+    private sealed class DocxBlock {
+        data class Paragraph(val para: DocxParagraph) : DocxBlock()
+        data class Table(val rows: List<List<String>>) : DocxBlock()
+    }
 
     fun getConvertedDir(context: Context): File =
         File(context.filesDir, "converted").apply { mkdirs() }
@@ -126,7 +155,7 @@ object DocumentConverters {
         return outFile
     }
 
-    fun pdfToDocx(pdfFile: File, outDocx: File): File {
+    fun pdfToDocx(pdfFile: File, outFile: File): File {
         val pages = mutableListOf<String>()
         PDDocument.load(pdfFile).use { doc ->
             val stripper = PDFTextStripper()
@@ -141,12 +170,19 @@ object DocumentConverters {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
             append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>""")
             pages.forEachIndexed { idx, pageText ->
-                pageText.lines().forEach { line ->
+                val cleanedPage = buildString(pageText.length) {
+                    for (ch in pageText) {
+                        if (!(ch.code < 32 && ch != '\t' && ch != '\n')) {
+                            append(ch)
+                        }
+                    }
+                }
+                cleanedPage.lines().forEach { line ->
                     val esc = xmlEscape(line)
-                    append("<w:p><w:r><w:t xml:space=\"preserve\">$esc</w:t></w:r></w:p>")
+                    append("""<w:p><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">$esc</w:t></w:r></w:p>""")
                 }
                 if (idx < pages.lastIndex) {
-                    append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>")
+                    append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>""")
                 }
             }
             append("""<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>""")
@@ -165,12 +201,12 @@ object DocumentConverters {
               <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
             </Relationships>""".trimIndent()
 
-        ZipOutputStream(FileOutputStream(outDocx)).use { zos ->
+        ZipOutputStream(FileOutputStream(outFile)).use { zos ->
             zos.putNextEntry(ZipEntry("[Content_Types].xml")); zos.write(contentTypes.toByteArray()); zos.closeEntry()
             zos.putNextEntry(ZipEntry("_rels/.rels")); zos.write(rels.toByteArray()); zos.closeEntry()
             zos.putNextEntry(ZipEntry("word/document.xml")); zos.write(docXml.toByteArray()); zos.closeEntry()
         }
-        return outDocx
+        return outFile
     }
 
     fun textToPdf(title: String, lines: List<String>, outPdf: File): File {
@@ -212,38 +248,561 @@ object DocumentConverters {
         return outPdf
     }
 
-    fun docxToPdf(docxFile: File, outPdf: File): File {
-        val plainLines = mutableListOf<String>()
+    fun docxToPdf(docxFile: File, outFile: File): File {
+        val imageRels = mutableMapOf<String, String>()
+        val blocks = mutableListOf<DocxBlock>()
+
         ZipFile(docxFile).use { zf ->
-            val entry = zf.getEntry("word/document.xml")
-            if (entry != null) {
-                zf.getInputStream(entry).use { stream ->
-                    val p = android.util.Xml.newPullParser().apply {
-                        setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+            val relsEntry = zf.getEntry("word/_rels/document.xml.rels")
+            if (relsEntry != null) {
+                zf.getInputStream(relsEntry).use { stream ->
+                    val parser = Xml.newPullParser().apply {
+                        setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                         setInput(stream, "UTF-8")
                     }
-                    val buf = StringBuilder()
-                    var inP = false
-                    var ev = p.eventType
-                    while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                        when (ev) {
-                            org.xmlpull.v1.XmlPullParser.START_TAG -> {
-                                if (p.name == "p") { inP = true; buf.setLength(0) }
-                                else if (p.name == "t" && inP) buf.append(p.nextText())
-                            }
-                            org.xmlpull.v1.XmlPullParser.END_TAG -> {
-                                if (p.name == "p" && inP) {
-                                    plainLines.add(buf.toString())
-                                    inP = false
+                    var event = parser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        if (event == XmlPullParser.START_TAG && parser.name.substringAfter(':') == "Relationship") {
+                            val rId = attrValue(parser, "Id")
+                            val target = attrValue(parser, "Target")
+                            val type = attrValue(parser, "Type").orEmpty()
+                            if (!rId.isNullOrBlank() && !target.isNullOrBlank() &&
+                                (type.contains("image", ignoreCase = true) || target.contains("media/", ignoreCase = true))
+                            ) {
+                                val normalized = target.trimStart('/').let {
+                                    if (it.startsWith("word/")) it else "word/$it"
                                 }
+                                imageRels[rId] = normalized
                             }
                         }
-                        ev = p.next()
+                        event = parser.next()
                     }
                 }
             }
+
+            val docEntry = zf.getEntry("word/document.xml")
+            if (docEntry != null) {
+                zf.getInputStream(docEntry).use { stream ->
+                    val parser = Xml.newPullParser().apply {
+                        setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+                        setInput(stream, "UTF-8")
+                    }
+                    val skipTags = setOf("instrText", "delText", "fldData", "fallback")
+                    var skipDepth = 0
+
+                    var inTable = false
+                    val tableRows = mutableListOf<List<String>>()
+                    var currentRow = mutableListOf<String>()
+                    var inCell = false
+                    val cellBuf = StringBuilder()
+
+                    var inP = false
+                    var inPPr = false
+                    var inR = false
+                    var inRPr = false
+
+                    var pStyle: String? = null
+                    var pAlign = Layout.Alignment.ALIGN_NORMAL
+                    var pIsBullet = false
+                    val pRuns = mutableListOf<DocxRun>()
+                    val pImageRIds = mutableListOf<String>()
+
+                    var runBold = false
+                    var runItalic = false
+                    var runSizePt: Float? = null
+                    var runColor: Int? = null
+
+                    var event = parser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        val tag = parser.name?.substringAfter(':').orEmpty()
+                        when (event) {
+                            XmlPullParser.START_TAG -> {
+                                if (skipDepth > 0 || tag in skipTags) {
+                                    skipDepth++
+                                    event = parser.next()
+                                    continue
+                                }
+                                when (tag) {
+                                    "tbl" -> {
+                                        inTable = true
+                                        tableRows.clear()
+                                    }
+                                    "tr" -> if (inTable) currentRow = mutableListOf()
+                                    "tc" -> if (inTable) {
+                                        inCell = true
+                                        cellBuf.setLength(0)
+                                    }
+                                    "p" -> {
+                                        if (inCell) {
+                                            if (cellBuf.isNotEmpty()) cellBuf.append('\n')
+                                        } else {
+                                            inP = true
+                                            pStyle = null
+                                            pAlign = Layout.Alignment.ALIGN_NORMAL
+                                            pIsBullet = false
+                                            pRuns.clear()
+                                            pImageRIds.clear()
+                                        }
+                                    }
+                                    "pPr" -> if (inP) inPPr = true
+                                    "pStyle" -> if (inPPr) pStyle = attrValue(parser, "val")
+                                    "jc" -> if (inPPr) {
+                                        pAlign = when (attrValue(parser, "val")?.lowercase()) {
+                                            "center" -> Layout.Alignment.ALIGN_CENTER
+                                            "right", "end" -> Layout.Alignment.ALIGN_OPPOSITE
+                                            else -> Layout.Alignment.ALIGN_NORMAL
+                                        }
+                                    }
+                                    "numPr" -> if (inPPr) pIsBullet = true
+                                    "r" -> if (inP) {
+                                        inR = true
+                                        runBold = false
+                                        runItalic = false
+                                        runSizePt = null
+                                        runColor = null
+                                    }
+                                    "rPr" -> if (inR) inRPr = true
+                                    "b" -> if (inRPr) {
+                                        val v = attrValue(parser, "val")?.lowercase()
+                                        runBold = v != "0" && v != "false"
+                                    }
+                                    "i" -> if (inRPr) {
+                                        val v = attrValue(parser, "val")?.lowercase()
+                                        runItalic = v != "0" && v != "false"
+                                    }
+                                    "sz" -> if (inRPr) {
+                                        val halfPt = attrValue(parser, "val")?.toFloatOrNull()
+                                        if (halfPt != null && halfPt > 0f) {
+                                            runSizePt = halfPt / 2f
+                                        }
+                                    }
+                                    "color" -> if (inRPr) {
+                                        val hex = attrValue(parser, "val")?.trim()
+                                        if (!hex.isNullOrBlank() && hex.length == 6 && !hex.equals("auto", ignoreCase = true)) {
+                                            runColor = runCatching { AndroidColor.parseColor("#$hex") }.getOrNull()
+                                        }
+                                    }
+                                    "t" -> {
+                                        val text = runCatching { parser.nextText() }.getOrDefault("")
+                                        if (inCell) {
+                                            cellBuf.append(text)
+                                        } else if (inP && text.isNotEmpty()) {
+                                            pRuns.add(DocxRun(text, runBold, runItalic, runSizePt, runColor))
+                                        }
+                                    }
+                                    "tab" -> {
+                                        if (inCell) {
+                                            cellBuf.append("    ")
+                                        } else if (inP) {
+                                            pRuns.add(DocxRun("    ", runBold, runItalic, runSizePt, runColor))
+                                        }
+                                    }
+                                    "br" -> {
+                                        if (inCell) {
+                                            cellBuf.append("\n")
+                                        } else if (inP) {
+                                            pRuns.add(DocxRun("\n", runBold, runItalic, runSizePt, runColor))
+                                        }
+                                    }
+                                    "blip" -> if (inP) {
+                                        val embed = attrValue(parser, "embed")
+                                        if (!embed.isNullOrBlank()) pImageRIds.add(embed)
+                                    }
+                                }
+                            }
+                            XmlPullParser.END_TAG -> {
+                                if (skipDepth > 0) {
+                                    skipDepth--
+                                    event = parser.next()
+                                    continue
+                                }
+                                when (tag) {
+                                    "rPr" -> inRPr = false
+                                    "r" -> inR = false
+                                    "pPr" -> inPPr = false
+                                    "p" -> if (!inCell && inP) {
+                                        blocks.add(
+                                            DocxBlock.Paragraph(
+                                                DocxParagraph(
+                                                    style = pStyle,
+                                                    align = pAlign,
+                                                    isBullet = pIsBullet,
+                                                    runs = pRuns.toList(),
+                                                    imageRIds = pImageRIds.toList()
+                                                )
+                                            )
+                                        )
+                                        inP = false
+                                    }
+                                    "tc" -> if (inCell) {
+                                        currentRow.add(cellBuf.toString().trim())
+                                        inCell = false
+                                    }
+                                    "tr" -> if (inTable) {
+                                        if (currentRow.isNotEmpty()) tableRows.add(currentRow.toList())
+                                    }
+                                    "tbl" -> if (inTable) {
+                                        if (tableRows.isNotEmpty()) blocks.add(DocxBlock.Table(tableRows.toList()))
+                                        inTable = false
+                                    }
+                                }
+                            }
+                        }
+                        event = parser.next()
+                    }
+                }
+            }
+
+            val pdfDoc = PdfDocument()
+            val pageW = 1190
+            val pageH = 1684
+            val margin = 88f
+            val contentW = (pageW - margin * 2).toInt()
+            val footerY = pageH - 42f
+            val bottomLimit = pageH - margin - 36f
+
+            val basePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.BLACK
+                textSize = 22f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            }
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.parseColor("#64748B")
+                textSize = 18f
+                textAlign = Paint.Align.CENTER
+            }
+            val tableBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.parseColor("#94A3B8")
+                style = Paint.Style.STROKE
+                strokeWidth = 1.5f
+            }
+            val tableHeaderFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.parseColor("#EEF2F6")
+                style = Paint.Style.FILL
+            }
+            val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.parseColor("#111827")
+                textSize = 18f
+            }
+
+            var pageNum = 1
+            var page = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+            var canvas = page.canvas
+            canvas.drawColor(AndroidColor.WHITE)
+            var y = margin
+
+            fun finishAndNextPage() {
+                canvas.drawText(pageNum.toString(), pageW / 2f, footerY, footerPaint)
+                pdfDoc.finishPage(page)
+                pageNum++
+                page = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+                canvas = page.canvas
+                canvas.drawColor(AndroidColor.WHITE)
+                y = margin
+            }
+
+            if (blocks.isEmpty()) {
+                val layout = StaticLayout.Builder.obtain("Boş belge", 0, "Boş belge".length, basePaint, contentW).build()
+                canvas.save()
+                canvas.translate(margin, y)
+                layout.draw(canvas)
+                canvas.restore()
+            } else {
+                for (block in blocks) {
+                    when (block) {
+                        is DocxBlock.Paragraph -> {
+                            val p = block.para
+                            val styleLower = p.style?.lowercase().orEmpty()
+                            val headingSizePx = when {
+                                styleLower.contains("title") -> 48f
+                                styleLower.contains("heading1") -> 38f
+                                styleLower.contains("heading2") -> 30f
+                                styleLower.contains("heading3") -> 25f
+                                else -> 22f
+                            }
+                            val isHeading = styleLower.contains("title") || styleLower.contains("heading")
+                            val ssb = SpannableStringBuilder()
+
+                            if (p.isBullet) {
+                                val start = ssb.length
+                                ssb.append("• ")
+                                ssb.setSpan(StyleSpan(Typeface.BOLD), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            }
+                            for (run in p.runs) {
+                                val start = ssb.length
+                                ssb.append(run.text)
+                                val end = ssb.length
+                                if (end > start) {
+                                    val styleFlag = when {
+                                        (run.bold || isHeading) && run.italic -> Typeface.BOLD_ITALIC
+                                        run.bold || isHeading -> Typeface.BOLD
+                                        run.italic -> Typeface.ITALIC
+                                        else -> Typeface.NORMAL
+                                    }
+                                    if (styleFlag != Typeface.NORMAL) {
+                                        ssb.setSpan(StyleSpan(styleFlag), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    }
+                                    val sizePx = (run.fontSizePt?.times(2f) ?: headingSizePx).coerceIn(14f, 84f)
+                                    ssb.setSpan(AbsoluteSizeSpan(sizePx.toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    val color = run.colorInt ?: if (isHeading) AndroidColor.parseColor("#0F172A") else AndroidColor.parseColor("#111827")
+                                    ssb.setSpan(ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                }
+                            }
+
+                            if (ssb.isNotEmpty() && ssb.toString().isNotBlank()) {
+                                val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, basePaint, contentW)
+                                    .setAlignment(p.align)
+                                    .setLineSpacing(4f, 1.18f)
+                                    .build()
+                                if (y + layout.height > bottomLimit && y > margin) {
+                                    finishAndNextPage()
+                                }
+                                if (isHeading && y > margin) y += 10f
+                                canvas.save()
+                                canvas.translate(margin, y)
+                                layout.draw(canvas)
+                                canvas.restore()
+                                y += layout.height + if (isHeading) 16f else 12f
+                            } else if (p.imageRIds.isEmpty()) {
+                                y += 14f
+                            }
+
+                            for (rId in p.imageRIds) {
+                                val mediaPath = imageRels[rId] ?: continue
+                                val mediaEntry = zf.getEntry(mediaPath) ?: continue
+                                val bmp = zf.getInputStream(mediaEntry).use { BitmapFactory.decodeStream(it) } ?: continue
+                                val maxImgH = (bottomLimit - margin).coerceAtLeast(100f)
+                                val scale = minOf(contentW.toFloat() / bmp.width.coerceAtLeast(1), maxImgH / bmp.height.coerceAtLeast(1), 1.5f)
+                                val drawW = (bmp.width * scale).toInt().coerceAtLeast(1)
+                                val drawH = (bmp.height * scale).toInt().coerceAtLeast(1)
+                                if (y + drawH > bottomLimit && y > margin) {
+                                    finishAndNextPage()
+                                }
+                                val left = when (p.align) {
+                                    Layout.Alignment.ALIGN_CENTER -> (margin + (contentW - drawW) / 2f).toInt()
+                                    Layout.Alignment.ALIGN_OPPOSITE -> (margin + contentW - drawW).toInt()
+                                    else -> margin.toInt()
+                                }
+                                val top = y.toInt()
+                                canvas.drawBitmap(bmp, null, Rect(left, top, left + drawW, top + drawH), null)
+                                bmp.recycle()
+                                y += drawH + 16f
+                            }
+                        }
+                        is DocxBlock.Table -> {
+                            val colCount = block.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                            val colW = contentW.toFloat() / colCount
+                            val padH = 10f
+                            val padV = 8f
+                            y += 8f
+                            block.rows.forEachIndexed { rIdx, row ->
+                                val cellLayouts = (0 until colCount).map { cIdx ->
+                                    val txt = row.getOrNull(cIdx).orEmpty()
+                                    cellPaint.typeface = if (rIdx == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                                    val boxW = (colW - padH * 2).toInt().coerceAtLeast(24)
+                                    StaticLayout.Builder.obtain(txt, 0, txt.length, cellPaint, boxW)
+                                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                                        .build()
+                                }
+                                val rowH = (cellLayouts.maxOfOrNull { it.height } ?: 20) + padV * 2
+                                if (y + rowH > bottomLimit && y > margin) {
+                                    finishAndNextPage()
+                                }
+                                for (cIdx in 0 until colCount) {
+                                    val left = margin + cIdx * colW
+                                    val right = left + colW
+                                    if (rIdx == 0) {
+                                        canvas.drawRect(left, y, right, y + rowH, tableHeaderFillPaint)
+                                    }
+                                    canvas.drawRect(left, y, right, y + rowH, tableBorderPaint)
+                                    canvas.save()
+                                    canvas.translate(left + padH, y + padV)
+                                    cellLayouts[cIdx].draw(canvas)
+                                    canvas.restore()
+                                }
+                                y += rowH
+                            }
+                            y += 18f
+                        }
+                    }
+                }
+            }
+
+            canvas.drawText(pageNum.toString(), pageW / 2f, footerY, footerPaint)
+            pdfDoc.finishPage(page)
+            FileOutputStream(outFile).use { pdfDoc.writeTo(it) }
+            pdfDoc.close()
         }
-        return textToPdf(docxFile.nameWithoutExtension, plainLines.ifEmpty { listOf("Boş belge") }, outPdf)
+        return outFile
+    }
+
+    fun excelToPdf(excelFile: File, displayName: String, outFile: File): File {
+        val workbook = ExcelEngine.parse(excelFile, displayName)
+        val pdfDoc = PdfDocument()
+        val pageW = 1684
+        val pageH = 1190
+        val margin = 56f
+        val contentW = pageW - margin * 2
+        val bottomLimit = pageH - margin - 34f
+        val footerY = pageH - 28f
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#0F172A")
+            textSize = 26f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#1E3A5F")
+            style = Paint.Style.FILL
+        }
+        val zebraBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#F8FAFC")
+            style = Paint.Style.FILL
+        }
+        val customBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        val headerTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val cellTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#1E293B")
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.parseColor("#64748B")
+            textSize = 14f
+            textAlign = Paint.Align.CENTER
+        }
+
+        var pageNum = 0
+
+        if (workbook.sheets.isEmpty()) {
+            pageNum++
+            val page = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+            page.canvas.drawColor(AndroidColor.WHITE)
+            page.canvas.drawText("Boş Excel dosyası", margin, margin + 30f, titlePaint)
+            page.canvas.drawText(pageNum.toString(), pageW / 2f, footerY, footerPaint)
+            pdfDoc.finishPage(page)
+        } else {
+            for (sheet in workbook.sheets) {
+                val colCount = sheet.colCount.coerceAtLeast(1)
+                val rawWeights = if (sheet.colWidthsDp.size == colCount) {
+                    sheet.colWidthsDp.map { it.coerceAtLeast(48).toFloat() }
+                } else {
+                    List(colCount) { 100f }
+                }
+                val totalWeight = rawWeights.sum().coerceAtLeast(1f)
+                val colWidths = rawWeights.map { contentW * (it / totalWeight) }
+
+                val hasHeaderRow = sheet.rows.isNotEmpty()
+                val headerLabels = if (hasHeaderRow) {
+                    (0 until colCount).map { c ->
+                        sheet.rows.first().getOrNull(c)?.text?.ifBlank { ExcelEngine.indexToColLetters(c) }
+                            ?: ExcelEngine.indexToColLetters(c)
+                    }
+                } else {
+                    (0 until colCount).map { ExcelEngine.indexToColLetters(it) }
+                }
+                val dataRows = if (hasHeaderRow) sheet.rows.drop(1) else emptyList()
+
+                var page: PdfDocument.Page? = null
+                var canvas: android.graphics.Canvas? = null
+                var y = margin
+
+                fun startSheetPage() {
+                    if (page != null) {
+                        canvas?.drawText(pageNum.toString(), pageW / 2f, footerY, footerPaint)
+                        pdfDoc.finishPage(page)
+                    }
+                    pageNum++
+                    page = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+                    canvas = page!!.canvas
+                    canvas!!.drawColor(AndroidColor.WHITE)
+                    y = margin
+                    canvas!!.drawText(sheet.name, margin, y + 24f, titlePaint)
+                    y += 42f
+
+                    val headerLayouts = (0 until colCount).map { c ->
+                        val label = headerLabels[c]
+                        val boxW = (colWidths[c] - 12f).toInt().coerceAtLeast(16)
+                        StaticLayout.Builder.obtain(label, 0, label.length, headerTextPaint, boxW).build()
+                    }
+                    val headerH = (headerLayouts.maxOfOrNull { it.height } ?: 18) + 16f
+                    var x = margin
+                    for (c in 0 until colCount) {
+                        val cw = colWidths[c]
+                        canvas!!.drawRect(x, y, x + cw, y + headerH, headerBgPaint)
+                        canvas!!.drawRect(x, y, x + cw, y + headerH, borderPaint)
+                        canvas!!.save()
+                        canvas!!.translate(x + 6f, y + 8f)
+                        headerLayouts[c].draw(canvas)
+                        canvas!!.restore()
+                        x += cw
+                    }
+                    y += headerH
+                }
+
+                startSheetPage()
+
+                dataRows.forEachIndexed { rIdx, row ->
+                    val layouts = (0 until colCount).map { c ->
+                        val cell = row.getOrNull(c)
+                        val txt = cell?.text.orEmpty()
+                        cellTextPaint.typeface = if (cell?.isBold == true) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                        val boxW = (colWidths[c] - 12f).toInt().coerceAtLeast(16)
+                        StaticLayout.Builder.obtain(txt, 0, txt.length, cellTextPaint, boxW)
+                            .setAlignment(if (cell?.isNumeric == true) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL)
+                            .build()
+                    }
+                    val rowH = ((layouts.maxOfOrNull { it.height } ?: 16) + 12f).coerceAtLeast(28f)
+                    if (y + rowH > bottomLimit) {
+                        startSheetPage()
+                    }
+                    var x = margin
+                    for (c in 0 until colCount) {
+                        val cw = colWidths[c]
+                        val cell = row.getOrNull(c)
+                        val bg = cell?.bgColor
+                        if (bg != null) {
+                            customBgPaint.color = AndroidColor.argb(
+                                (bg.alpha * 255).toInt(),
+                                (bg.red * 255).toInt(),
+                                (bg.green * 255).toInt(),
+                                (bg.blue * 255).toInt()
+                            )
+                            canvas!!.drawRect(x, y, x + cw, y + rowH, customBgPaint)
+                        } else if (rIdx % 2 == 1) {
+                            canvas!!.drawRect(x, y, x + cw, y + rowH, zebraBgPaint)
+                        }
+                        canvas!!.drawRect(x, y, x + cw, y + rowH, borderPaint)
+                        canvas!!.save()
+                        canvas!!.translate(x + 6f, y + 6f)
+                        layouts[c].draw(canvas)
+                        canvas!!.restore()
+                        x += cw
+                    }
+                    y += rowH
+                }
+
+                if (page != null) {
+                    canvas?.drawText(pageNum.toString(), pageW / 2f, footerY, footerPaint)
+                    pdfDoc.finishPage(page)
+                }
+            }
+        }
+
+        FileOutputStream(outFile).use { pdfDoc.writeTo(it) }
+        pdfDoc.close()
+        return outFile
     }
 
     fun pptxToPdf(pptxFile: File, outPdf: File): File {
@@ -400,6 +959,15 @@ object DocumentConverters {
                 true
             }
         }.getOrDefault(false)
+    }
+
+    private fun attrValue(parser: XmlPullParser, localName: String): String? {
+        for (i in 0 until parser.attributeCount) {
+            if (parser.getAttributeName(i).substringAfter(':') == localName) {
+                return parser.getAttributeValue(i)
+            }
+        }
+        return null
     }
 
     private fun xmlEscape(s: String) = s
