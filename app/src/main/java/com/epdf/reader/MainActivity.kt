@@ -84,8 +84,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -1086,7 +1084,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                         modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
                     ) {
                         items(pageCount) { pageIndex ->
-                            PdfPageCard(
+                            BoxWithConstraints(
                                 file = file,
                                 renderer = renderer!!,
                                 pageIndex = pageIndex,
@@ -1221,6 +1219,8 @@ private fun PdfPageCard(
                         )
                     }
             ) {
+                val pageWidth = maxWidth
+                val pageHeight = maxHeight
                 Image(
                     bitmap = bitmap!!.asImageBitmap(),
                     contentDescription = "Sayfa ${pageIndex + 1}",
@@ -1257,14 +1257,14 @@ private fun PdfPageCard(
                                     Text(
                                         text = lineText,
                                         color = Color.Transparent,
-                                        fontSize = with(density) { (maxHeight.value * rect[3] * 0.88f).coerceIn(5f, 34f).dp.toSp() },
-                                        lineHeight = with(density) { (maxHeight.value * rect[3] * 1.02f).coerceIn(6f, 38f).dp.toSp() },
+                                        fontSize = with(density) { (pageHeight.value * rect[3] * 0.88f).coerceIn(5f, 34f).dp.toSp() },
+                                        lineHeight = with(density) { (pageHeight.value * rect[3] * 1.02f).coerceIn(6f, 38f).dp.toSp() },
                                         maxLines = 1,
                                         softWrap = false,
                                         style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                                         modifier = Modifier
-                                            .offset(x = maxWidth * rect[0], y = maxHeight * rect[1])
-                                            .widthIn(min = maxWidth * rect[2])
+                                            .offset(x = pageWidth * rect[0], y = pageHeight * rect[1])
+                                            .widthIn(min = pageWidth * rect[2])
                                     )
                                 }
                             }
