@@ -33,13 +33,13 @@ class PdfEngine(val file: File) : Closeable {
         } else 0.707f
     }.getOrDefault(0.707f)
 
-    // 64 MB RAM cache holding ~20+ fast RGB_565 pages simultaneously
-    private val fastCache = object : LruCache<Int, Bitmap>(64 * 1024) {
+    // 80 MB RAM cache holding ~20+ fast RGB_565 pages simultaneously
+    private val fastCache = object : LruCache<Int, Bitmap>(80 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     // Separate small cache for crisp high-DPI zoomed page (holds 2 zoomed pages)
-    private val hdCache = object : LruCache<Int, Bitmap>(48 * 1024) {
+    private val hdCache = object : LruCache<Int, Bitmap>(64 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
@@ -62,7 +62,7 @@ class PdfEngine(val file: File) : Closeable {
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
                         val ratio = page.height.toFloat() / maxOf(1, page.width)
-                        val w = targetWidthPx.coerceIn(720, if (highRes) 2160 else 1180)
+                        val w = targetWidthPx.coerceIn(1080, if (highRes) 2600 else 1480)
                         val h = (w * ratio).toInt().coerceAtLeast(100)
                         val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         argb.eraseColor(AndroidColor.WHITE)
