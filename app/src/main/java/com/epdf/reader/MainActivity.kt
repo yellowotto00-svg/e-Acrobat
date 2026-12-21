@@ -3,6 +3,21 @@ package com.epdf.reader
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -94,9 +109,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipFile
 
-private val BrandTeal = Color(0xFF0F766E)
+private val BrandTeal = Color(0xFFD97706)
 private val BrandTealLight = Color(0xFF14B8A6)
-private val BrandTealSoft = Color(0xFFCCFBF1)
+private val BrandTealSoft = Color(0xFFFEF3C7)
 private val PdfAccent = Color(0xFF0F766E)
 private val WordAccent = Color(0xFF1D4ED8)
 private val ExcelAccent = Color(0xFF15803D)
@@ -179,7 +194,7 @@ class MainActivity : ComponentActivity() {
                     primary = BrandTeal,
                     onPrimary = Color.White,
                     primaryContainer = BrandTealSoft,
-                    onPrimaryContainer = Color(0xFF134E4A),
+                    onPrimaryContainer = Color(0xFF78350F),
                     background = CanvasBg,
                     surface = Color.White,
                     onSurface = InkDark,
@@ -202,19 +217,20 @@ class MainActivity : ComponentActivity() {
 
     private fun captureIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        val uri: Uri? = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                val extraUri = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                extraUri ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            }
-            else -> null
+        val isSupported = intent.action == Intent.ACTION_VIEW ||
+            intent.action == Intent.ACTION_SEND ||
+            intent.action == Intent.ACTION_EDIT ||
+            intent.data != null
+        if (!isSupported) return
+        @Suppress("DEPRECATION")
+        val extraStream = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
+        val uri: Uri? = intent.data
+            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            ?: extraStream
         if (uri != null) {
             seqCounter++
             pendingImportState.value = captureUriDescriptor(this, uri, intent.type, seqCounter)
@@ -339,6 +355,9 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
     var convertedReadyDoc by remember { mutableStateOf<RecentDoc?>(null) }
     var activeConverter by remember { mutableStateOf<ConverterAction?>(null) }
     var splitTargetFile by remember { mutableStateOf<File?>(null) }
+    var previewImageFile by remember { mutableStateOf<File?>(null) }
+    var convertedFiles by remember { mutableStateOf(DocumentConverters.listConvertedFiles(context)) }
+    var lastConvertedImages by remember { mutableStateOf<List<File>>(emptyList()) }
 
     fun registerAndOpen(doc: RecentDoc, openNow: Boolean = true) {
         val existingFav = recentDocs.find { it.name == doc.name && it.sizeBytes == doc.sizeBytes }?.isFavorite ?: false
@@ -368,10 +387,28 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
         }
     }
 
+    var lastHandledSeq by remember { mutableLongStateOf(0L) }
     LaunchedEffect(pendingImport?.seq) {
-        if (pendingImport != null) {
-            startImport(pendingImport)
+        val item = pendingImport ?: return@LaunchedEffect
+        if (item.seq == lastHandledSeq) return@LaunchedEffect
+        lastHandledSeq = item.seq
+        scope.launch {
+            loadingLabel = "${item.displayName} açılıyor..."
+            loadingProgress = -1f
+            statusMessage = null
+            val doc = withContext(Dispatchers.IO) {
+                materializePendingImport(context, item) { done, total ->
+                    if (total > 0L) loadingProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            loadingLabel = null
+            loadingProgress = -1f
             onPendingConsumed()
+            if (doc != null) {
+                registerAndOpen(doc, openNow = true)
+            } else {
+                statusMessage = "Dosya açılamadı. Lütfen tekrar deneyin."
+            }
         }
     }
 
@@ -392,7 +429,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                 runCatching {
                     val src = materializePendingImport(context, pending) { _, _ -> } ?: error("Dosya okunamadı")
                     val srcFile = File(src.localPath)
-                    val outDir = File(context.cacheDir, "docs").apply { mkdirs() }
+                    val outDir = DocumentConverters.getConvertedDir(context)
                     val base = src.name.substringBeforeLast('.')
                     when (action) {
                         ConverterAction.PDF_TO_WORD -> {
@@ -420,8 +457,10 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                             RecentDoc(out.absolutePath, out.name, DocType.PDF, out.length(), System.currentTimeMillis()) to "Excel tablosu PDF olarak Downloads/ePDF klasörüne kaydedildi."
                         }
                         ConverterAction.PDF_TO_IMAGES -> {
-                            val count = DocumentConverters.pdfToImages(context, srcFile)
-                            null to "$count sayfa PNG olarak Downloads/ePDF klasörüne kaydedildi."
+                            val files = DocumentConverters.pdfToImages(context, srcFile)
+                            lastConvertedImages = files
+                            convertedFiles = DocumentConverters.listConvertedFiles(context)
+                            null to "${files.size} sayfa PNG olarak dönüştürüldü. Aşağıdan hemen açabilir veya paylaşabilirsiniz."
                         }
                         ConverterAction.PDF_TO_TXT -> {
                             val out = DocumentConverters.pdfToTextFile(srcFile, File(outDir, "${base}.txt"))
@@ -438,7 +477,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
             }
             loadingLabel = null
             result.onSuccess { (doc, msg) ->
-                if (doc != null) { registerAndOpen(doc, openNow = false); convertedReadyDoc = doc }
+                if (doc != null) { registerAndOpen(doc, openNow = false); convertedReadyDoc = doc; convertedFiles = DocumentConverters.listConvertedFiles(context) }
                 if (msg != null) statusMessage = msg
             }.onFailure { err ->
                 statusMessage = "Dönüştürme hatası: ${err.localizedMessage ?: "Desteklenmeyen dosya"}"
@@ -454,7 +493,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
             statusMessage = null; convertedReadyDoc = null
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val outDir = File(context.cacheDir, "docs").apply { mkdirs() }
+                    val outDir = DocumentConverters.getConvertedDir(context)
                     when (action) {
                         ConverterAction.IMAGES_TO_PDF -> {
                             val out = DocumentConverters.imagesToPdf(context, uris, File(outDir, "Gorseller_${System.currentTimeMillis() % 10000}.pdf"))
@@ -474,7 +513,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
             }
             loadingLabel = null
             result.onSuccess { (doc, msg) ->
-                if (doc != null) { registerAndOpen(doc, openNow = false); convertedReadyDoc = doc }
+                if (doc != null) { registerAndOpen(doc, openNow = false); convertedReadyDoc = doc; convertedFiles = DocumentConverters.listConvertedFiles(context) }
                 if (msg != null) statusMessage = msg
             }.onFailure { statusMessage = "İşlem hatası: ${it.localizedMessage}" }
         }
@@ -491,6 +530,15 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
             }
             context.startActivity(Intent.createChooser(shareIntent, "Belgeyi Paylaş"))
         }
+    }
+
+    if (previewImageFile != null) {
+        ImageViewerScreen(
+            file = previewImageFile!!,
+            onBack = { previewImageFile = null },
+            onShare = { shareFile(context, previewImageFile!!, "image/png") }
+        )
+        return
     }
 
     val opened = activeDoc
@@ -734,6 +782,127 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                             }
                         }
                     }
+
+                    if (lastConvertedImages.isNotEmpty()) {
+                        item(span = { GridItemSpan(2) }) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Text("Yeni Dönüştürülen Görseller", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = InkDark)
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(lastConvertedImages, key = { it.absolutePath }) { imgFile ->
+                                        val thumb = remember(imgFile.absolutePath) {
+                                            runCatching {
+                                                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                                BitmapFactory.decodeFile(imgFile.absolutePath, opts)
+                                            }.getOrNull()
+                                        }
+                                        Card(
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                                            modifier = Modifier
+                                                .width(120.dp)
+                                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                                                .clickable { previewImageFile = imgFile }
+                                        ) {
+                                            Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                if (thumb != null) {
+                                                    Image(
+                                                        bitmap = thumb.asImageBitmap(),
+                                                        contentDescription = imgFile.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp))
+                                                    )
+                                                } else {
+                                                    Box(modifier = Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp)).background(BrandTealSoft), contentAlignment = Alignment.Center) {
+                                                        Icon(Icons.Default.Image, contentDescription = null, tint = BrandTeal)
+                                                    }
+                                                }
+                                                Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(imgFile.name, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                    IconButton(onClick = { shareFile(context, imgFile, "image/png") }, modifier = Modifier.size(26.dp)) {
+                                                        Icon(Icons.Default.Share, contentDescription = "Paylaş", tint = BrandTeal, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(span = { GridItemSpan(2) }) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Dönüştürülen Dosyalar (Downloads/ePDF)", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = InkDark)
+                            if (convertedFiles.isEmpty()) {
+                                Text("Henüz dönüştürülmüş dosya yok.", fontSize = 12.sp, color = TextSlate)
+                            } else {
+                                convertedFiles.forEach { f ->
+                                    val isPng = f.extension.equals("png", ignoreCase = true) || f.extension.equals("jpg", ignoreCase = true) || f.extension.equals("jpeg", ignoreCase = true)
+                                    val ext = f.extension.uppercase(Locale.ROOT).ifBlank { "DOSYA" }
+                                    val mime = when (f.extension.lowercase(Locale.ROOT)) {
+                                        "png" -> "image/png"
+                                        "jpg", "jpeg" -> "image/jpeg"
+                                        "pdf" -> "application/pdf"
+                                        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                        "txt" -> "text/plain"
+                                        else -> "*/*"
+                                    }
+                                    Card(
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                if (isPng) {
+                                                    previewImageFile = f
+                                                } else {
+                                                    registerAndOpen(RecentDoc(f.absolutePath, f.name, detectDocType(f.name, null), f.length(), f.lastModified()), openNow = true)
+                                                }
+                                            }
+                                    ) {
+                                        Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (isPng) {
+                                                val thumb = remember(f.absolutePath) {
+                                                    runCatching {
+                                                        val opts = BitmapFactory.Options().apply { inSampleSize = 6 }
+                                                        BitmapFactory.decodeFile(f.absolutePath, opts)
+                                                    }.getOrNull()
+                                                }
+                                                if (thumb != null) {
+                                                    Image(bitmap = thumb.asImageBitmap(), contentDescription = f.name, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+                                                } else {
+                                                    Box(modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(BrandTealSoft), contentAlignment = Alignment.Center) {
+                                                        Icon(Icons.Default.Image, contentDescription = null, tint = BrandTeal, modifier = Modifier.size(20.dp))
+                                                    }
+                                                }
+                                            } else {
+                                                Box(modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(BrandTealSoft), contentAlignment = Alignment.Center) {
+                                                    Text(ext.take(4), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF78350F))
+                                                }
+                                            }
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(f.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = InkDark, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${formatFileSize(f.length())} • ${formatDate(f.lastModified())}", fontSize = 11.sp, color = TextSlate)
+                                            }
+                                            IconButton(onClick = { shareFile(context, f, mime) }) {
+                                                Icon(Icons.Default.Share, contentDescription = "Paylaş", tint = BrandTeal)
+                                            }
+                                            IconButton(onClick = {
+                                                f.delete()
+                                                convertedFiles = DocumentConverters.listConvertedFiles(context)
+                                                lastConvertedImages = lastConvertedImages.filterNot { it.absolutePath == f.absolutePath }
+                                            }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Sil", tint = Color(0xFFDC2626))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -760,7 +929,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                         loadingLabel = "PDF bölünüyor ($s-$e)..."
                         val res = withContext(Dispatchers.IO) {
                             runCatching {
-                                val outDir = File(context.cacheDir, "docs").apply { mkdirs() }
+                                val outDir = DocumentConverters.getConvertedDir(context)
                                 val out = DocumentConverters.splitPdf(srcFile, s, e, File(outDir, "${srcFile.nameWithoutExtension}_s${s}_${e}.pdf"))
                                 DocumentConverters.saveFileToDownloads(context, out, "application/pdf")
                                 RecentDoc(out.absolutePath, out.name, DocType.PDF, out.length(), System.currentTimeMillis())
@@ -769,7 +938,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                         loadingLabel = null
                         res.onSuccess { d ->
                             registerAndOpen(d, openNow = false)
-                            convertedReadyDoc = d
+                            convertedReadyDoc = d; convertedFiles = DocumentConverters.listConvertedFiles(context)
                             statusMessage = "Sayfa $s-$e ayrılıp Downloads/ePDF klasörüne kaydedildi."
                         }.onFailure { statusMessage = "Bölme hatası: ${it.localizedMessage}" }
                     }
@@ -785,6 +954,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
 private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     var pfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
     var renderer by remember { mutableStateOf<PdfRenderer?>(null) }
@@ -795,9 +965,13 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
     var showJumpDialog by remember { mutableStateOf(false) }
-    var showTextSheet by remember { mutableStateOf(false) }
-    var extractedText by remember { mutableStateOf<String?>(null) }
     val renderMutex = remember { Mutex() }
+
+    val wordCache = remember(file.absolutePath) { LruCache<Int, List<PdfWordBox>>(24) }
+    var selPageIdx by remember { mutableIntStateOf(-1) }
+    var selRange by remember { mutableStateOf<IntRange?>(null) }
+    var selWordsOnPage by remember { mutableStateOf<List<PdfWordBox>>(emptyList()) }
+    var copiedNotice by remember { mutableStateOf<String?>(null) }
 
     val pageCache = remember(file.absolutePath) {
         object : LruCache<Int, Bitmap>(40 * 1024) {
@@ -815,6 +989,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
         }
         onDispose {
             pageCache.evictAll()
+            wordCache.evictAll()
             runCatching { renderer?.close() }
             runCatching { pfd?.close() }
         }
@@ -824,6 +999,36 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
     val invertMatrix = remember {
         ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
     }
+
+    fun findClosestWordIndex(words: List<PdfWordBox>, nx: Float, ny: Float): Int {
+        if (words.isEmpty()) return -1
+        val exactIdx = words.indexOfFirst { w ->
+            nx in (w.xFrac - 0.015f)..(w.xFrac + w.wFrac + 0.015f) &&
+                ny in (w.yFrac - 0.012f)..(w.yFrac + w.hFrac + 0.012f)
+        }
+        if (exactIdx >= 0) return exactIdx
+        var bestIdx = -1
+        var bestDist = Float.MAX_VALUE
+        words.forEachIndexed { idx, w ->
+            val cx = w.xFrac + w.wFrac * 0.5f
+            val cy = w.yFrac + w.hFrac * 0.5f
+            val dx = nx - cx
+            val dy = (ny - cy) * 2.2f
+            val d = dx * dx + dy * dy
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = idx
+            }
+        }
+        return if (bestDist < 0.04f) bestIdx else -1
+    }
+
+    val selectedWordsList: List<PdfWordBox> = remember(selPageIdx, selRange, selWordsOnPage) {
+        val r = selRange
+        if (selPageIdx < 0 || r == null || selWordsOnPage.isEmpty()) emptyList()
+        else selWordsOnPage.slice(r.first.coerceIn(0, selWordsOnPage.lastIndex)..r.last.coerceIn(0, selWordsOnPage.lastIndex))
+    }
+    val selectedText = remember(selectedWordsList) { selectedWordsList.joinToString(" ") { it.text } }
 
     Scaffold(
         topBar = {
@@ -838,16 +1043,18 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
                 actions = {
                     IconButton(onClick = {
-                        showTextSheet = true
-                        extractedText = null
                         scope.launch {
-                            extractedText = withContext(Dispatchers.IO) {
-                                runCatching { DocumentConverters.extractPdfPageText(file, currentPage) }
-                                    .getOrElse { "Bu sayfadan metin çıkarılamadı (taranmış görsel olabilir)." }
-                                    .ifBlank { "Bu sayfada seçilebilir metin bulunamadı." }
+                            val txt = withContext(Dispatchers.IO) {
+                                runCatching { DocumentConverters.extractPdfPageText(file, currentPage) }.getOrDefault("")
+                            }
+                            if (txt.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(txt))
+                                copiedNotice = "Sayfa $currentPage metni panoya kopyalandı"
+                            } else {
+                                copiedNotice = "Bu sayfada seçilebilir metin bulunamadı."
                             }
                         }
-                    }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metin Seç / Kopyala", tint = BrandTeal) }
+                    }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metni Kopyala", tint = BrandTeal) }
                     IconButton(onClick = { nightReading = !nightReading }) {
                         Icon(if (nightReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Gece Modu")
                     }
@@ -863,11 +1070,6 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                 .fillMaxSize()
                 .padding(padding)
                 .background(if (nightReading) Color(0xFF0F172A) else Color(0xFFE2E8F0))
-                .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = {
-                        if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.3f }
-                    })
-                }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -892,7 +1094,6 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                                 val prevY = offsetY
                                 offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
                                 offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
-                                // Yatay veya dikey pan aktifken yumuşakça tüket; kenara gelince LazyColumn kaydırsın
                                 if (kotlin.math.abs(pan.x) > 1.5f || kotlin.math.abs(offsetY - prevY) > 0.5f) {
                                     event.changes.forEach { it.consume() }
                                 }
@@ -907,66 +1108,145 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
                 else -> {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 80.dp),
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
                     ) {
                         items(pageCount) { pageIndex ->
                             PdfPageCard(
+                                file = file,
                                 renderer = renderer!!,
                                 pageIndex = pageIndex,
                                 targetWidthPx = (screenWidthPx * 2.0f).toInt().coerceIn(1080, 2200),
                                 renderMutex = renderMutex,
                                 cache = pageCache,
-                                colorFilter = if (nightReading) ColorFilter.colorMatrix(invertMatrix) else null
+                                wordCache = wordCache,
+                                selectedWords = if (selPageIdx == pageIndex) selectedWordsList else emptyList(),
+                                colorFilter = if (nightReading) ColorFilter.colorMatrix(invertMatrix) else null,
+                                onDoubleTapZoom = {
+                                    if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.3f }
+                                },
+                                onWordLongPress = { pIdx, nx, ny ->
+                                    scope.launch {
+                                        val words = withContext(Dispatchers.IO) {
+                                            wordCache.get(pIdx) ?: runCatching {
+                                                DocumentConverters.extractPdfPageWords(file, pIdx + 1)
+                                            }.getOrDefault(emptyList()).also { wordCache.put(pIdx, it) }
+                                        }
+                                        val hitIdx = findClosestWordIndex(words, nx, ny)
+                                        if (hitIdx >= 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selPageIdx = pIdx
+                                            selWordsOnPage = words
+                                            selRange = hitIdx..hitIdx
+                                            val wordText = words[hitIdx].text
+                                            clipboard.setText(AnnotatedString(wordText))
+                                            copiedNotice = "Kopyalandı: \"$wordText\""
+                                        } else {
+                                            copiedNotice = "Bu noktada seçilebilir metin bulunamadı."
+                                        }
+                                    }
+                                },
+                                onWordTap = { pIdx, nx, ny ->
+                                    val activeRange = selRange
+                                    if (selPageIdx == pIdx && activeRange != null && selWordsOnPage.isNotEmpty()) {
+                                        val hitIdx = findClosestWordIndex(selWordsOnPage, nx, ny)
+                                        if (hitIdx >= 0) {
+                                            val newRange = minOf(activeRange.first, hitIdx)..maxOf(activeRange.first, hitIdx)
+                                            selRange = newRange
+                                            val joined = selWordsOnPage.slice(newRange).joinToString(" ") { it.text }
+                                            clipboard.setText(AnnotatedString(joined))
+                                            copiedNotice = "Kopyalandı (${newRange.last - newRange.first + 1} kelime)"
+                                        } else {
+                                            selRange = null; selPageIdx = -1; selWordsOnPage = emptyList(); copiedNotice = null
+                                        }
+                                    } else {
+                                        selRange = null; selPageIdx = -1; selWordsOnPage = emptyList(); copiedNotice = null
+                                    }
+                                }
                             )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(shape = RoundedCornerShape(24.dp), color = Color(0xF2FFFFFF), shadowElevation = 4.dp) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { scale = (scale - 0.4f).coerceAtLeast(1f); if (scale <= 1.02f) { offsetX = 0f; offsetY = 0f } }, modifier = Modifier.size(38.dp)) {
-                                    Icon(Icons.Default.Remove, contentDescription = "Küçült", tint = BrandTeal)
-                                }
-                                Text("${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable { scale = 1f; offsetX = 0f; offsetY = 0f }.padding(horizontal = 4.dp))
-                                IconButton(onClick = { scale = (scale + 0.4f).coerceAtMost(5.0f) }, modifier = Modifier.size(38.dp)) {
-                                    Icon(Icons.Default.Add, contentDescription = "Büyüt", tint = BrandTeal)
+                        if (selRange != null || copiedNotice != null) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xF51E1B18),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFFD97706), RoundedCornerShape(16.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (selectedText.isNotBlank()) selectedText else copiedNotice.orEmpty(),
+                                        color = Color(0xFFFEF3C7),
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selRange != null && selWordsOnPage.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = {
+                                                val firstIdx = selRange!!.first.coerceIn(0, selWordsOnPage.lastIndex)
+                                                val targetLine = selWordsOnPage[firstIdx].lineIndex
+                                                val lineIndices = selWordsOnPage.withIndex().filter { it.value.lineIndex == targetLine }.map { it.index }
+                                                if (lineIndices.isNotEmpty()) {
+                                                    val newRange = lineIndices.first()..lineIndices.last()
+                                                    selRange = newRange
+                                                    val lineText = selWordsOnPage.slice(newRange).joinToString(" ") { it.text }
+                                                    clipboard.setText(AnnotatedString(lineText))
+                                                    copiedNotice = "Satır panoya kopyalandı"
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Satırı Seç", color = Color(0xFFFBBF24), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(selectedText))
+                                                copiedNotice = "Panoya kopyalandı"
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Kopyala", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { selRange = null; selPageIdx = -1; selWordsOnPage = emptyList(); copiedNotice = null },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color(0xFFFEF3C7), modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
-                        Surface(onClick = { showJumpDialog = true }, shape = RoundedCornerShape(24.dp), color = BrandTeal, shadowElevation = 4.dp) {
-                            Text("Sayfa $currentPage / $pageCount", color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
 
-    if (showTextSheet) {
-        ModalBottomSheet(onDismissRequest = { showTextSheet = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Sayfa $currentPage — Metin Seç & Kopyala", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    extractedText?.let { txt ->
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(txt)); showTextSheet = false }) {
-                            Text("Tümünü Kopyala", color = BrandTeal, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 380.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                    if (extractedText == null) {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                    } else {
-                        SelectionContainer {
-                            Text(extractedText!!, fontSize = 14.5.sp, lineHeight = 22.sp, color = InkDark)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = RoundedCornerShape(24.dp), color = Color(0xF2FFFFFF), shadowElevation = 4.dp) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { scale = (scale - 0.4f).coerceAtLeast(1f); if (scale <= 1.02f) { offsetX = 0f; offsetY = 0f } }, modifier = Modifier.size(38.dp)) {
+                                        Icon(Icons.Default.Remove, contentDescription = "Küçült", tint = BrandTeal)
+                                    }
+                                    Text("${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clickable { scale = 1f; offsetX = 0f; offsetY = 0f }.padding(horizontal = 4.dp))
+                                    IconButton(onClick = { scale = (scale + 0.4f).coerceAtMost(5.0f) }, modifier = Modifier.size(38.dp)) {
+                                        Icon(Icons.Default.Add, contentDescription = "Büyüt", tint = BrandTeal)
+                                    }
+                                }
+                            }
+                            Surface(onClick = { showJumpDialog = true }, shape = RoundedCornerShape(24.dp), color = BrandTeal, shadowElevation = 4.dp) {
+                                Text("Sayfa $currentPage / $pageCount", color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
+                            }
                         }
                     }
                 }
@@ -993,12 +1273,18 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
 
 @Composable
 private fun PdfPageCard(
+    file: File,
     renderer: PdfRenderer,
     pageIndex: Int,
     targetWidthPx: Int,
     renderMutex: Mutex,
     cache: LruCache<Int, Bitmap>,
-    colorFilter: ColorFilter?
+    wordCache: LruCache<Int, List<PdfWordBox>>,
+    selectedWords: List<PdfWordBox>,
+    colorFilter: ColorFilter?,
+    onWordLongPress: (pageIndex: Int, nx: Float, ny: Float) -> Unit,
+    onWordTap: (pageIndex: Int, nx: Float, ny: Float) -> Unit,
+    onDoubleTapZoom: () -> Unit
 ) {
     var bitmap by remember(pageIndex) { mutableStateOf(cache.get(pageIndex)) }
     LaunchedEffect(pageIndex) {
@@ -1021,8 +1307,50 @@ private fun PdfPageCard(
         }
     }
     Card(shape = RoundedCornerShape(6.dp), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
-        if (bitmap != null) Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = "Sayfa ${pageIndex + 1}", contentScale = ContentScale.FillWidth, colorFilter = colorFilter, modifier = Modifier.fillMaxWidth())
-        else Box(modifier = Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(strokeWidth = 2.5.dp) }
+        if (bitmap != null) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(pageIndex) {
+                        detectTapGestures(
+                            onDoubleTap = { onDoubleTapZoom() },
+                            onLongPress = { pos ->
+                                onWordLongPress(
+                                    pageIndex,
+                                    pos.x / size.width.coerceAtLeast(1),
+                                    pos.y / size.height.coerceAtLeast(1)
+                                )
+                            },
+                            onTap = { pos ->
+                                onWordTap(
+                                    pageIndex,
+                                    pos.x / size.width.coerceAtLeast(1),
+                                    pos.y / size.height.coerceAtLeast(1)
+                                )
+                            }
+                        )
+                    }
+            ) {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = "Sayfa ${pageIndex + 1}",
+                    contentScale = ContentScale.FillWidth,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    selectedWords.forEach { w ->
+                        drawRect(
+                            color = Color(0x66F59E0B),
+                            topLeft = Offset(w.xFrac * size.width, w.yFrac * size.height),
+                            size = Size(w.wFrac * size.width, w.hFrac * size.height)
+                        )
+                    }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(strokeWidth = 2.5.dp) }
+        }
     }
 }
 
@@ -1182,76 +1510,163 @@ private fun PositionedSlideCard(
             }
         }
     }
-    val ratio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.25f, 2.0f)
+    val fallbackRatio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.25f, 2.0f)
+    val s = slide
 
     Card(
         shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = slide?.bgColor ?: Color.White),
+        colors = CardDefaults.cardColors(containerColor = s?.backgroundColor ?: Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier.fillMaxWidth().aspectRatio(ratio)
+        modifier = Modifier.fillMaxWidth().aspectRatio(s?.aspectRatio ?: fallbackRatio)
     ) {
-        val s = slide
         if (s == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(strokeWidth = 2.dp, color = SlideAccent)
             }
         } else {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize().background(s.bgColor)) {
+            val diamondShape = remember {
+                GenericShape { size, _ ->
+                    moveTo(size.width / 2f, 0f)
+                    lineTo(size.width, size.height / 2f)
+                    lineTo(size.width / 2f, size.height)
+                    lineTo(0f, size.height / 2f)
+                    close()
+                }
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(s.aspectRatio)
+                    .background(s.backgroundColor)
+            ) {
+                val density = LocalDensity.current
+                val ptToDp = maxWidth.value / maxOf(1f, s.slideWidthPt)
                 val cw = maxWidth
                 val ch = maxHeight
-                val fontScale = (cw.value / 720f).coerceIn(0.32f, 1.0f)
 
-                s.bgBitmap?.let { bmp ->
-                    Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                s.backgroundBitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
-                s.elements.forEach { el ->
+                s.elements.sortedBy { it.zOrder }.forEach { el ->
                     val ex = cw * el.xFrac
                     val ey = ch * el.yFrac
-                    val ew = (cw * el.wFrac).coerceAtLeast(18.dp)
-                    val eh = (ch * el.hFrac).coerceAtLeast(14.dp)
-                    val shape = RoundedCornerShape(if (el.isRounded) 8.dp else 2.dp)
+                    val ew = (cw * el.wFrac).coerceAtLeast(1.dp)
+                    val eh = (ch * el.hFrac).coerceAtLeast(1.dp)
+                    val strokeWidthDp = (el.borderWidthPt * ptToDp).coerceAtLeast(0.5f).dp
 
-                    Box(
-                        modifier = Modifier
-                            .offset(x = ex, y = ey)
-                            .size(width = ew, height = eh)
-                            .then(if (el.bgColor != null) Modifier.clip(shape).background(el.bgColor) else Modifier)
-                            .then(if (el.borderColor != null) Modifier.border(0.8.dp, el.borderColor, shape) else Modifier)
-                    ) {
-                        el.bitmap?.let { bmp ->
-                            Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-                        }
-                        if (el.textLines.isNotEmpty()) {
-                            Column(
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp),
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                el.textLines.forEach { line ->
-                                    val align = when (line.align) {
-                                        "ctr" -> TextAlign.Center
-                                        "r" -> TextAlign.End
-                                        else -> TextAlign.Start
-                                    }
-                                    Text(
-                                        text = line.text,
-                                        color = line.color,
-                                        fontSize = (line.fontSizePt * fontScale * 1.15f).coerceIn(6.5f, 22f).sp,
-                                        lineHeight = (line.fontSizePt * fontScale * 1.38f).coerceIn(8.5f, 26f).sp,
-                                        fontWeight = if (line.bold) FontWeight.Bold else FontWeight.Normal,
-                                        fontStyle = if (line.italic) FontStyle.Italic else FontStyle.Normal,
-                                        textAlign = align,
-                                        modifier = Modifier.fillMaxWidth()
+                    if (el.isConnector) {
+                        Canvas(
+                            modifier = Modifier
+                                .offset(x = ex, y = ey)
+                                .size(width = ew, height = eh)
+                        ) {
+                            val sx = if (el.flipH) size.width else 0f
+                            val sy = if (el.flipV) size.height else 0f
+                            val endX = if (el.flipH) 0f else size.width
+                            val endY = if (el.flipV) 0f else size.height
+                            val lineColor = el.borderColor ?: el.bgColor ?: Color(0xFF334155)
+                            val strokePx = with(density) { strokeWidthDp.toPx() }.coerceAtLeast(1f)
+                            drawLine(color = lineColor, start = Offset(sx, sy), end = Offset(endX, endY), strokeWidth = strokePx)
+                            if (el.hasArrowEnd) {
+                                val angle = kotlin.math.atan2((endY - sy).toDouble(), (endX - sx).toDouble())
+                                val headLen = (strokePx * 4f).coerceIn(6f, 18f)
+                                val path = Path().apply {
+                                    moveTo(endX, endY)
+                                    lineTo(
+                                        (endX - headLen * kotlin.math.cos(angle - Math.PI / 6)).toFloat(),
+                                        (endY - headLen * kotlin.math.sin(angle - Math.PI / 6)).toFloat()
                                     )
+                                    lineTo(
+                                        (endX - headLen * kotlin.math.cos(angle + Math.PI / 6)).toFloat(),
+                                        (endY - headLen * kotlin.math.sin(angle + Math.PI / 6)).toFloat()
+                                    )
+                                    close()
                                 }
+                                drawPath(path = path, color = lineColor)
                             }
                         }
-                        if (el.tableRows.isNotEmpty()) {
-                            Column(modifier = Modifier.fillMaxSize().border(0.6.dp, Color(0xFF94A3B8))) {
-                                el.tableRows.forEachIndexed { rIdx, row ->
-                                    Row(modifier = Modifier.fillMaxWidth().background(if (rIdx == 0) Color(0xFFF1F5F9) else Color.White)) {
-                                        row.forEach { cell ->
-                                            Text(cell, fontSize = (10f * fontScale).coerceIn(6f, 12f).sp, modifier = Modifier.weight(1f).border(0.4.dp, Color(0xFFCBD5E1)).padding(2.dp))
+                    } else {
+                        val shape = when (el.shapeKind.lowercase(Locale.ROOT)) {
+                            "roundrect", "round_rect", "rounded" -> RoundedCornerShape(6.dp)
+                            "ellipse", "circle", "oval" -> CircleShape
+                            "diamond" -> diamondShape
+                            else -> androidx.compose.ui.graphics.RectangleShape
+                        }
+                        val showBox = el.paragraphs.isNotEmpty() || el.bgColor != null || el.borderColor != null
+                        Box(
+                            modifier = Modifier
+                                .offset(x = ex, y = ey)
+                                .size(width = ew, height = eh)
+                                .then(if (showBox && el.bgColor != null) Modifier.clip(shape).background(el.bgColor) else Modifier)
+                                .then(if (showBox && el.borderColor != null) Modifier.border(strokeWidthDp, el.borderColor, shape) else Modifier)
+                        ) {
+                            el.bitmap?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            if (el.paragraphs.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 1.dp),
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    el.paragraphs.forEach { para ->
+                                        val align = when (para.align) {
+                                            "ctr" -> TextAlign.Center
+                                            "r" -> TextAlign.End
+                                            else -> TextAlign.Start
+                                        }
+                                        val annotated = buildAnnotatedString {
+                                            if (para.bullet.isNotEmpty()) append("${para.bullet} ")
+                                            para.runs.forEach { run ->
+                                                val spSize = with(density) { (run.fontSizePt * ptToDp).coerceAtLeast(4.5f).dp.toSp() }
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = run.color,
+                                                        fontSize = spSize,
+                                                        fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal,
+                                                        fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal
+                                                    )
+                                                ) {
+                                                    append(run.text)
+                                                }
+                                            }
+                                        }
+                                        if (annotated.isNotEmpty()) {
+                                            Text(
+                                                text = annotated,
+                                                textAlign = align,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (el.tableRows.isNotEmpty()) {
+                                val tableFontSp = with(density) { (10f * ptToDp).coerceAtLeast(4.5f).dp.toSp() }
+                                Column(modifier = Modifier.fillMaxSize().border(0.6.dp, Color(0xFF94A3B8))) {
+                                    el.tableRows.forEachIndexed { rIdx, row ->
+                                        Row(modifier = Modifier.fillMaxWidth().background(if (rIdx == 0) Color(0xFFF1F5F9) else Color.White)) {
+                                            row.forEach { cell ->
+                                                Text(
+                                                    text = cell,
+                                                    fontSize = tableFontSp,
+                                                    lineHeight = tableFontSp * 1.2f,
+                                                    color = InkDark,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).border(0.4.dp, Color(0xFFCBD5E1)).padding(1.5.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1260,7 +1675,6 @@ private fun PositionedSlideCard(
                     }
                 }
 
-                // Sağ üst köşede küçük slayt numarası (PowerPoint tarzı)
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = Color(0xAA0F172A),
@@ -1786,3 +2200,112 @@ private fun formatFileSize(bytes: Long): String = when {
 
 private fun formatDate(millis: Long): String =
     SimpleDateFormat("dd MMM HH:mm", Locale("tr", "TR")).format(Date(millis))
+
+private fun shareFile(context: Context, file: File, mimeType: String) {
+    runCatching {
+        val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Dosyayı Paylaş"))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImageViewerScreen(file: File, onBack: () -> Unit, onShare: () -> Unit) {
+    val bitmap = remember(file.absolutePath) {
+        runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
+                title = {
+                    Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onShare) {
+                        Icon(Icons.Default.Share, contentDescription = "Paylaş", tint = BrandTeal)
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(Color(0xFF0F172A))
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = {
+                        if (scale > 1.1f) {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        } else {
+                            scale = 2.5f
+                        }
+                    })
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val newScale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                val pan = event.calculatePan()
+                                scale = newScale
+                                if (newScale > 1.02f) {
+                                    val maxX = size.width * (newScale - 1f) * 0.5f
+                                    val maxY = size.height * (newScale - 1f) * 0.5f
+                                    offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                                    offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                                } else {
+                                    offsetX = 0f; offsetY = 0f
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (pressedCount == 1 && scale > 1.05f) {
+                                val pan = event.calculatePan()
+                                val maxX = size.width * (scale - 1f) * 0.5f
+                                val maxY = size.height * (scale - 1f) * 0.5f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                                offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = file.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        }
+                )
+            } else {
+                Text("Görsel açılamadı.", color = Color.White)
+            }
+        }
+    }
+}
