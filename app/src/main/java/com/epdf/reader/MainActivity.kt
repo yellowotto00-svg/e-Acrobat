@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.runtime.mutableLongStateOf
@@ -1674,7 +1675,7 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
                 htmlContent == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                else -> AndroidView(
+                else -> { Box(modifier = Modifier.fillMaxSize()) { AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
@@ -1697,7 +1698,7 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
                     update = { wv -> wv.loadDataWithBaseURL(null, htmlContent!!, "text/html", "UTF-8", null) }
                 )
                 WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
-            }
+            } } }
         }
     }
 }
