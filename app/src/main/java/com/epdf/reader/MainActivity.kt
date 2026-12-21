@@ -6,9 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.LruCache
 import android.util.Xml
 import android.webkit.WebView
@@ -20,8 +22,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,7 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -64,6 +71,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.text.SimpleDateFormat
@@ -76,6 +86,7 @@ private val BrandTealSoft = Color(0xFFCCFBF1)
 private val PdfAccent = Color(0xFF0F766E)
 private val WordAccent = Color(0xFF1D4ED8)
 private val ExcelAccent = Color(0xFF15803D)
+private val SlideAccent = Color(0xFFD97706)
 private val TextSlate = Color(0xFF475569)
 private val CanvasBg = Color(0xFFF8FAFC)
 
@@ -83,6 +94,7 @@ private enum class DocType(val label: String, val shortLabel: String) {
     PDF("PDF Belgesi", "PDF"),
     WORD("Word Belgesi", "DOC"),
     EXCEL("Excel Tablosu", "XLS"),
+    SLIDE("Sunum", "PPT"),
     TEXT("Metin Belgesi", "TXT"),
     UNKNOWN("Belge", "FILE")
 }
@@ -92,11 +104,12 @@ private enum class HomeFilter(val label: String) {
     PDF("PDF"),
     WORD("Word"),
     EXCEL("Excel"),
+    SLIDE("Sunum"),
     FAVORITES("Favoriler")
 }
 
 private data class RecentDoc(
-    val uriString: String,
+    val localPath: String,
     val name: String,
     val type: DocType,
     val sizeBytes: Long,
@@ -116,7 +129,8 @@ private data class ExcelWorkbook(
 )
 
 class MainActivity : ComponentActivity() {
-    private val incomingUriState = mutableStateOf<Uri?>(null)
+    private val incomingDocState = mutableStateOf<RecentDoc?>(null)
+    private val incomingErrorState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -135,8 +149,12 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 EPdfApp(
-                    incomingUri = incomingUriState.value,
-                    onIncomingConsumed = { incomingUriState.value = null }
+                    incomingDoc = incomingDocState.value,
+                    incomingError = incomingErrorState.value,
+                    onIncomingConsumed = {
+                        incomingDocState.value = null
+                        incomingErrorState.value = null
+                    }
                 )
             }
         }
@@ -144,68 +162,154 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-            incomingUriState.value = intent.data
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val extraUri = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                extraUri ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+            else -> null
+        }
+        if (uri != null) {
+            // Geçici FileProvider izni kaybolmadan dosyayı hemen uygulamanın kendi alanına kopyala
+            val imported = importUriToLocalDoc(this, uri, intent.type)
+            if (imported != null) {
+                incomingDocState.value = imported
+            } else {
+                incomingErrorState.value = "Dosya sisteme kopyalanamadı. Lütfen 'Belge Aç' butonuyla seçmeyi deneyin."
+            }
         }
     }
 }
 
+private fun importUriToLocalDoc(context: Context, uri: Uri, fallbackMime: String? = null): RecentDoc? {
+    var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Belge"
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (c.moveToFirst() && nIdx >= 0) {
+                c.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+            }
+        }
+    }
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
+    val docType = detectDocType(displayName, mime)
+    val safeName = displayName.replace(Regex("[^a-zA-Z0-9._\\-ğüşöçıİĞÜŞÖÇ ]"), "_").take(80)
+    val docsDir = File(context.filesDir, "docs").apply { mkdirs() }
+    val destFile = File(docsDir, "${System.currentTimeMillis()}_$safeName")
+
+    val copied = runCatching {
+        val input = context.contentResolver.openInputStream(uri)
+        if (input != null) {
+            input.use { ins -> FileOutputStream(destFile).use { outs -> ins.copyTo(outs, 16384) } }
+            true
+        } else {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { ins ->
+                    FileOutputStream(destFile).use { outs -> ins.copyTo(outs, 16384) }
+                }
+                true
+            } ?: false
+        }
+    }.getOrDefault(false)
+
+    if (!copied || !destFile.exists() || destFile.length() == 0L) {
+        runCatching { destFile.delete() }
+        return null
+    }
+
+    return RecentDoc(
+        localPath = destFile.absolutePath,
+        name = displayName,
+        type = docType,
+        sizeBytes = destFile.length(),
+        lastOpenedMillis = System.currentTimeMillis()
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
+private fun EPdfApp(
+    incomingDoc: RecentDoc?,
+    incomingError: String?,
+    onIncomingConsumed: () -> Unit
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val store = remember { RecentDocsStore(context) }
-    var recentDocs by remember { mutableStateOf(store.load()) }
+    var recentDocs by remember { mutableStateOf(store.load().filter { File(it.localPath).exists() }) }
     var activeDoc by remember { mutableStateOf<RecentDoc?>(null) }
     var filter by remember { mutableStateOf(HomeFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
+    var bannerMessage by remember { mutableStateOf<String?>(null) }
 
-    fun openUri(uri: Uri) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        }
-        val meta = queryDocMetadata(context, uri)
-        val existingFav = recentDocs.find { it.uriString == meta.uriString }?.isFavorite ?: false
-        val updatedDoc = meta.copy(isFavorite = existingFav)
-        val updatedList = listOf(updatedDoc) + recentDocs.filterNot { it.uriString == updatedDoc.uriString }
+    fun registerAndOpen(doc: RecentDoc) {
+        val existingFav = recentDocs.find { it.name == doc.name && it.sizeBytes == doc.sizeBytes }?.isFavorite ?: false
+        val updatedDoc = doc.copy(isFavorite = existingFav)
+        val filtered = recentDocs.filterNot { it.localPath == updatedDoc.localPath || (it.name == updatedDoc.name && it.sizeBytes == updatedDoc.sizeBytes) }
+        val updatedList = listOf(updatedDoc) + filtered
         recentDocs = updatedList
         store.save(updatedList)
         activeDoc = updatedDoc
     }
 
-    LaunchedEffect(incomingUri) {
-        if (incomingUri != null) {
-            openUri(incomingUri)
+    LaunchedEffect(incomingDoc, incomingError) {
+        if (incomingDoc != null) {
+            registerAndOpen(incomingDoc)
+            onIncomingConsumed()
+        } else if (incomingError != null) {
+            bannerMessage = incomingError
             onIncomingConsumed()
         }
     }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) openUri(uri) }
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = withContext(Dispatchers.IO) { importUriToLocalDoc(context, uri) }
+                if (imported != null) {
+                    registerAndOpen(imported)
+                } else {
+                    bannerMessage = "Seçilen dosya okunamadı."
+                }
+            }
+        }
+    }
 
     fun shareDoc(doc: RecentDoc) {
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "*/*"
-            putExtra(Intent.EXTRA_STREAM, Uri.parse(doc.uriString))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            val file = File(doc.localPath)
+            val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Belgeyi Paylaş"))
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Belgeyi Paylaş"))
     }
 
     val opened = activeDoc
     if (opened != null) {
-        val uri = Uri.parse(opened.uriString)
+        val file = File(opened.localPath)
         when (opened.type) {
-            DocType.PDF -> PdfViewerScreen(uri, opened.name, { activeDoc = null }, { shareDoc(opened) })
-            DocType.EXCEL -> ExcelViewerScreen(uri, opened.name, { activeDoc = null }, { shareDoc(opened) })
-            else -> WordViewerScreen(uri, opened.name, { activeDoc = null }, { shareDoc(opened) })
+            DocType.PDF -> PdfViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
+            DocType.EXCEL -> ExcelViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
+            DocType.SLIDE -> SlideViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
+            else -> WordViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
         }
         return
     }
@@ -217,6 +321,7 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                 HomeFilter.PDF -> doc.type == DocType.PDF
                 HomeFilter.WORD -> doc.type == DocType.WORD || doc.type == DocType.TEXT
                 HomeFilter.EXCEL -> doc.type == DocType.EXCEL
+                HomeFilter.SLIDE -> doc.type == DocType.SLIDE
                 HomeFilter.FAVORITES -> doc.isFavorite
             }
             val matchesSearch = searchQuery.isBlank() ||
@@ -239,21 +344,12 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                                 .background(BrandTeal),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                "ePDF",
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                            Text("ePDF", color = Color.White, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.labelSmall)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text("e PDF", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                "Çevrimdışı PDF • Word • Excel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSlate
-                            )
+                            Text("Çevrimdışı PDF • Word • Excel • Sunum", style = MaterialTheme.typography.labelSmall, color = TextSlate)
                         }
                     }
                 }
@@ -269,8 +365,11 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                             "application/msword",
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             "application/vnd.ms-excel",
+                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            "application/vnd.ms-powerpoint",
                             "text/csv",
-                            "text/plain"
+                            "text/plain",
+                            "*/*"
                         )
                     )
                 },
@@ -288,6 +387,24 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                 .padding(padding)
                 .padding(horizontal = 16.dp)
         ) {
+            if (bannerMessage != null) {
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(bannerMessage!!, color = Color(0xFFB91C1C), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { bannerMessage = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color(0xFFB91C1C))
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = searchQuery,
@@ -314,11 +431,7 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(HomeFilter.entries) { item ->
-                    FilterChip(
-                        selected = filter == item,
-                        onClick = { filter = item },
-                        label = { Text(item.label) }
-                    )
+                    FilterChip(selected = filter == item, onClick = { filter = item }, label = { Text(item.label) })
                 }
             }
 
@@ -327,18 +440,10 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
-                            modifier = Modifier
-                                .size(84.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(BrandTealSoft),
+                            modifier = Modifier.size(84.dp).clip(RoundedCornerShape(22.dp)).background(BrandTealSoft),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Default.Description,
-                                contentDescription = null,
-                                tint = BrandTeal,
-                                modifier = Modifier.size(44.dp)
-                            )
+                            Icon(Icons.Default.Description, contentDescription = null, tint = BrandTeal, modifier = Modifier.size(44.dp))
                         }
                         Spacer(Modifier.height(16.dp))
                         Text(
@@ -348,7 +453,7 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Sağ alttaki 'Belge Aç' butonundan PDF, Word\nveya Excel dosyanızı çevrimdışı açabilirsiniz.",
+                            "PDF, Word, Excel veya Sunum dosyanızı\ndoğrudan İndirilenler'den veya 'Belge Aç' ile açabilirsiniz.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSlate
                         )
@@ -359,11 +464,12 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 92.dp)
                 ) {
-                    items(filteredDocs, key = { it.uriString }) { doc ->
+                    items(filteredDocs, key = { it.localPath }) { doc ->
                         val badgeColor = when (doc.type) {
                             DocType.PDF -> PdfAccent
                             DocType.WORD -> WordAccent
                             DocType.EXCEL -> ExcelAccent
+                            DocType.SLIDE -> SlideAccent
                             else -> TextSlate
                         }
                         Card(
@@ -380,45 +486,25 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(badgeColor.copy(alpha = 0.12f)),
+                                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(badgeColor.copy(alpha = 0.12f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        doc.type.shortLabel,
-                                        color = badgeColor,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
+                                    Text(doc.type.shortLabel, color = badgeColor, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.labelLarge)
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        doc.name,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    Text(doc.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                     val sizeStr = formatFileSize(doc.sizeBytes)
                                     val metaText = buildString {
                                         append(doc.type.label)
                                         if (sizeStr.isNotEmpty()) append(" • ").append(sizeStr)
                                         append(" • ").append(formatDate(doc.lastOpenedMillis))
                                     }
-                                    Text(
-                                        metaText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSlate,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Text(metaText, style = MaterialTheme.typography.bodySmall, color = TextSlate, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = {
                                     val next = recentDocs.map {
-                                        if (it.uriString == doc.uriString) it.copy(isFavorite = !it.isFavorite) else it
+                                        if (it.localPath == doc.localPath) it.copy(isFavorite = !it.isFavorite) else it
                                     }
                                     recentDocs = next
                                     store.save(next)
@@ -430,7 +516,8 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
                                     )
                                 }
                                 IconButton(onClick = {
-                                    val next = recentDocs.filterNot { it.uriString == doc.uriString }
+                                    runCatching { File(doc.localPath).delete() }
+                                    val next = recentDocs.filterNot { it.localPath == doc.localPath }
                                     recentDocs = next
                                     store.save(next)
                                 }) {
@@ -447,8 +534,7 @@ private fun EPdfApp(incomingUri: Uri?, onIncomingConsumed: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PdfViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    val context = LocalContext.current
+private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var pfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
@@ -458,26 +544,23 @@ private fun PdfViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onSh
     var nightReading by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
     var showJumpDialog by remember { mutableStateOf(false) }
     val renderMutex = remember { Mutex() }
 
-    val pageCache = remember(uri) {
-        object : LruCache<Int, Bitmap>(24 * 1024) {
+    val pageCache = remember(file.absolutePath) {
+        object : LruCache<Int, Bitmap>(32 * 1024) {
             override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
         }
     }
 
-    DisposableEffect(uri) {
+    DisposableEffect(file.absolutePath) {
         try {
-            val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
-            if (descriptor != null) {
-                val pdfRenderer = PdfRenderer(descriptor)
-                pfd = descriptor
-                renderer = pdfRenderer
-                pageCount = pdfRenderer.pageCount
-            } else {
-                errorMsg = "PDF dosyası açılamadı."
-            }
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val pdfRenderer = PdfRenderer(descriptor)
+            pfd = descriptor
+            renderer = pdfRenderer
+            pageCount = pdfRenderer.pageCount
         } catch (e: Exception) {
             errorMsg = "PDF okunurken hata oluştu: ${e.localizedMessage ?: "Bilinmeyen hata"}"
         }
@@ -510,14 +593,12 @@ private fun PdfViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onSh
                     Column {
                         Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         if (pageCount > 0) {
-                            Text("PDF • $pageCount sayfa", style = MaterialTheme.typography.labelSmall, color = BrandTeal)
+                            Text("PDF • $pageCount sayfa • ${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = BrandTeal)
                         }
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri")
-                    }
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") }
                 },
                 actions = {
                     IconButton(onClick = { nightReading = !nightReading }) {
@@ -530,60 +611,127 @@ private fun PdfViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onSh
             )
         }
     ) { padding ->
+        val screenWidthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .background(if (nightReading) Color(0xFF0F172A) else Color(0xFFE2E8F0))
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = {
+                        if (scale > 1.1f) {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        } else {
+                            scale = 2.2f
+                        }
+                    })
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val newScale = (scale * zoomChange).coerceIn(1f, 4.5f)
+                                scale = newScale
+                                if (newScale > 1.02f) {
+                                    val maxX = screenWidthPx * (newScale - 1f) * 0.65f
+                                    offsetX = (offsetX + panChange.x).coerceIn(-maxX, maxX)
+                                    offsetY = (offsetY + panChange.y).coerceIn(-400f * newScale, 400f * newScale)
+                                } else {
+                                    offsetX = 0f; offsetY = 0f
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (pressedCount == 1 && scale > 1.05f) {
+                                val panChange = event.calculatePan()
+                                val maxX = screenWidthPx * (scale - 1f) * 0.65f
+                                offsetX = (offsetX + panChange.x).coerceIn(-maxX, maxX)
+                                if (kotlin.math.abs(panChange.x) > kotlin.math.abs(panChange.y) * 0.8f) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
         ) {
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
                 pageCount == 0 -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 else -> {
-                    val screenWidthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(12.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 76.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(onDoubleTap = {
-                                    if (scale > 1.1f) { scale = 1f; offsetX = 0f } else { scale = 2.0f }
-                                })
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY
                             }
-                            .pointerInput(Unit) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    val newScale = (scale * zoom).coerceIn(1f, 3.5f)
-                                    scale = newScale
-                                    offsetX = if (newScale > 1f) (offsetX + pan.x).coerceIn(-500f * newScale, 500f * newScale) else 0f
-                                }
-                            }
-                            .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX }
                     ) {
                         items(pageCount) { pageIndex ->
                             PdfPageCard(
                                 renderer = renderer!!,
                                 pageIndex = pageIndex,
-                                targetWidthPx = (screenWidthPx * 1.35f).toInt().coerceIn(720, 1650),
+                                targetWidthPx = (screenWidthPx * 1.9f).toInt().coerceIn(1080, 2100),
                                 renderMutex = renderMutex,
                                 cache = pageCache,
                                 colorFilter = if (nightReading) ColorFilter.colorMatrix(invertMatrix) else null
                             )
                         }
                     }
-                    Surface(
-                        onClick = { showJumpDialog = true },
-                        shape = RoundedCornerShape(24.dp),
-                        color = BrandTeal.copy(alpha = 0.92f),
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "Sayfa $currentPage / $pageCount",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color(0xE6FFFFFF),
+                            shadowElevation = 4.dp
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        scale = (scale - 0.35f).coerceAtLeast(1f)
+                                        if (scale <= 1.02f) { offsetX = 0f; offsetY = 0f }
+                                    },
+                                    modifier = Modifier.size(38.dp)
+                                ) { Icon(Icons.Default.Remove, contentDescription = "Küçült", tint = BrandTeal) }
+                                Text(
+                                    "${(scale * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { scale = 1f; offsetX = 0f; offsetY = 0f }.padding(horizontal = 4.dp)
+                                )
+                                IconButton(
+                                    onClick = { scale = (scale + 0.35f).coerceAtMost(4.5f) },
+                                    modifier = Modifier.size(38.dp)
+                                ) { Icon(Icons.Default.Add, contentDescription = "Büyüt", tint = BrandTeal) }
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showJumpDialog = true },
+                            shape = RoundedCornerShape(24.dp),
+                            color = BrandTeal.copy(alpha = 0.94f),
+                            shadowElevation = 4.dp
+                        ) {
+                            Text(
+                                "Sayfa $currentPage / $pageCount",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -629,7 +777,7 @@ private fun PdfPageCard(
     var bitmap by remember(pageIndex) { mutableStateOf(cache.get(pageIndex)) }
     LaunchedEffect(pageIndex) {
         if (bitmap == null) {
-            val rendered = withContext(Dispatchers.IO) {
+            bitmap = withContext(Dispatchers.IO) {
                 cache.get(pageIndex) ?: renderMutex.withLock {
                     cache.get(pageIndex) ?: runCatching {
                         renderer.openPage(pageIndex).use { page ->
@@ -644,11 +792,10 @@ private fun PdfPageCard(
                     }.getOrNull()
                 }
             }
-            bitmap = rendered
         }
     }
     Card(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         modifier = Modifier.fillMaxWidth()
@@ -659,7 +806,7 @@ private fun PdfPageCard(
                 contentDescription = "Sayfa ${pageIndex + 1}",
                 contentScale = ContentScale.FillWidth,
                 colorFilter = colorFilter,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                modifier = Modifier.fillMaxWidth()
             )
         } else {
             Box(modifier = Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) {
@@ -671,8 +818,7 @@ private fun PdfPageCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WordViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    val context = LocalContext.current
+private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
     var darkReading by remember { mutableStateOf(false) }
     var htmlContent by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -680,12 +826,12 @@ private fun WordViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onS
     var searchQuery by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    LaunchedEffect(uri, darkReading) {
+    LaunchedEffect(file.absolutePath, darkReading) {
         htmlContent = null
         errorMsg = null
         try {
             htmlContent = withContext(Dispatchers.IO) {
-                DocxParser.parseToHtml(context, uri, fileName, darkReading)
+                DocxA4Parser.parseToA4Html(file, fileName, darkReading)
             }
         } catch (e: Exception) {
             errorMsg = "Belge açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
@@ -708,7 +854,7 @@ private fun WordViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onS
                     } else {
                         Column {
                             Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            Text("Word Belgesi", style = MaterialTheme.typography.labelSmall, color = WordAccent)
+                            Text("Word • A4 Sayfa Düzeni", style = MaterialTheme.typography.labelSmall, color = WordAccent)
                         }
                     }
                 },
@@ -717,12 +863,8 @@ private fun WordViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onS
                 },
                 actions = {
                     if (searchOpen) {
-                        IconButton(onClick = { webViewRef?.findNext(true) }) {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki")
-                        }
-                        IconButton(onClick = { searchOpen = false; searchQuery = ""; webViewRef?.clearMatches() }) {
-                            Icon(Icons.Default.Close, contentDescription = "Kapat")
-                        }
+                        IconButton(onClick = { webViewRef?.findNext(true) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
+                        IconButton(onClick = { searchOpen = false; searchQuery = ""; webViewRef?.clearMatches() }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
                     } else {
                         IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
                         IconButton(onClick = { darkReading = !darkReading }) {
@@ -744,6 +886,8 @@ private fun WordViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onS
                         WebView(ctx).apply {
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
                             settings.javaScriptEnabled = false
                             settings.allowFileAccess = false
                             webViewRef = this
@@ -758,17 +902,73 @@ private fun WordViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onS
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    val context = LocalContext.current
+private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
+    var htmlContent by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(file.absolutePath) {
+        try {
+            htmlContent = withContext(Dispatchers.IO) { PptxParser.parseToHtml(file, fileName) }
+        } catch (e: Exception) {
+            errorMsg = "Sunum açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
+                title = {
+                    Column {
+                        Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        Text("Sunum Görüntüleyici", style = MaterialTheme.typography.labelSmall, color = SlideAccent)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") }
+                },
+                actions = {
+                    IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
+                }
+            )
+        }
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            when {
+                errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
+                htmlContent == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                else -> AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.javaScriptEnabled = false
+                            settings.allowFileAccess = false
+                        }
+                    },
+                    update = { wv -> wv.loadDataWithBaseURL(null, htmlContent!!, "text/html", "UTF-8", null) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
     var workbook by remember { mutableStateOf<ExcelWorkbook?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var selectedSheet by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var zoomFactor by remember { mutableFloatStateOf(1f) }
 
-    LaunchedEffect(uri) {
+    LaunchedEffect(file.absolutePath) {
         try {
-            workbook = withContext(Dispatchers.IO) { XlsxParser.parse(context, uri, fileName) }
+            workbook = withContext(Dispatchers.IO) { XlsxParser.parse(file, fileName) }
         } catch (e: Exception) {
             errorMsg = "Excel dosyası okunamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
         }
@@ -799,10 +999,11 @@ private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, on
                 },
                 actions = {
                     if (searchOpen) {
-                        IconButton(onClick = { searchOpen = false; query = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Kapat")
-                        }
+                        IconButton(onClick = { searchOpen = false; query = "" }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
                     } else {
+                        IconButton(onClick = { zoomFactor = if (zoomFactor >= 1.35f) 0.85f else zoomFactor + 0.25f }) {
+                            Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır")
+                        }
                         IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
                         IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
                     }
@@ -830,13 +1031,15 @@ private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, on
                     val sheet = workbook!!.sheets[selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)]
                     val hScroll = rememberScrollState()
                     val qLower = query.trim().lowercase()
+                    val colW = (124 * zoomFactor).dp
+                    val fontSp = (12.5f * zoomFactor).sp
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll).background(Color(0xFFECFDF5))) {
-                            Box(Modifier.width(48.dp).height(34.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) {
+                            Box(Modifier.width(46.dp).height(34.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) {
                                 Text("#", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                             }
                             for (c in 0 until sheet.columnCount) {
-                                Box(Modifier.width(124.dp).height(34.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) {
+                                Box(Modifier.width(colW).height(34.dp).border(0.5.dp, Color(0xFFCBD5E1)), contentAlignment = Alignment.Center) {
                                     Text(XlsxParser.columnIndexToName(c), fontWeight = FontWeight.Bold, color = ExcelAccent, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -845,7 +1048,7 @@ private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, on
                             itemsIndexed(sheet.rows) { rowIdx, row ->
                                 Row(modifier = Modifier.horizontalScroll(hScroll).background(if (rowIdx == 0) Color(0xFFF8FAFC) else Color.White)) {
                                     Box(
-                                        Modifier.width(48.dp).heightIn(min = 38.dp).background(Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFE2E8F0)),
+                                        Modifier.width(46.dp).heightIn(min = 38.dp).background(Color(0xFFF1F5F9)).border(0.5.dp, Color(0xFFE2E8F0)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text("${rowIdx + 1}", style = MaterialTheme.typography.labelSmall, color = TextSlate)
@@ -853,7 +1056,7 @@ private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, on
                                     row.forEach { cell ->
                                         val hit = qLower.isNotEmpty() && cell.lowercase().contains(qLower)
                                         Box(
-                                            Modifier.width(124.dp).heightIn(min = 38.dp)
+                                            Modifier.width(colW).heightIn(min = 38.dp)
                                                 .background(if (hit) Color(0xFFFEF08A) else Color.Transparent)
                                                 .border(0.5.dp, Color(0xFFE2E8F0))
                                                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -861,9 +1064,9 @@ private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, on
                                         ) {
                                             Text(
                                                 cell,
-                                                style = MaterialTheme.typography.bodySmall,
+                                                fontSize = fontSp,
                                                 fontWeight = if (rowIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                                maxLines = 3,
+                                                maxLines = 4,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -879,7 +1082,7 @@ private fun ExcelViewerScreen(uri: Uri, fileName: String, onBack: () -> Unit, on
 }
 
 private class RecentDocsStore(context: Context) {
-    private val prefs = context.getSharedPreferences("epdf_recents", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("epdf_recents_v2", Context.MODE_PRIVATE)
     fun load(): List<RecentDoc> {
         val raw = prefs.getString("docs_json", null) ?: return emptyList()
         return runCatching {
@@ -888,7 +1091,7 @@ private class RecentDocsStore(context: Context) {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val t = runCatching { DocType.valueOf(o.optString("type")) }.getOrDefault(DocType.UNKNOWN)
-                    add(RecentDoc(o.getString("uri"), o.getString("name"), t, o.optLong("size", -1L), o.optLong("time", 0L), o.optBoolean("fav", false)))
+                    add(RecentDoc(o.getString("path"), o.getString("name"), t, o.optLong("size", -1L), o.optLong("time", 0L), o.optBoolean("fav", false)))
                 }
             }.sortedByDescending { it.lastOpenedMillis }
         }.getOrDefault(emptyList())
@@ -897,7 +1100,7 @@ private class RecentDocsStore(context: Context) {
         val arr = JSONArray()
         docs.take(40).forEach { d ->
             arr.put(JSONObject().apply {
-                put("uri", d.uriString); put("name", d.name); put("type", d.type.name)
+                put("path", d.localPath); put("name", d.name); put("type", d.type.name)
                 put("size", d.sizeBytes); put("time", d.lastOpenedMillis); put("fav", d.isFavorite)
             })
         }
@@ -905,78 +1108,181 @@ private class RecentDocsStore(context: Context) {
     }
 }
 
-private object DocxParser {
-    fun parseToHtml(context: Context, uri: Uri, fileName: String, darkMode: Boolean): String {
+private object DocxA4Parser {
+    fun parseToA4Html(file: File, fileName: String, darkMode: Boolean): String {
         val lower = fileName.lowercase()
-        val body = when {
-            lower.endsWith(".docx") -> parseDocxZip(context, uri)
-            lower.endsWith(".doc") -> parseLegacyDoc(context, uri)
-            else -> "<pre class='plain'>${escapeHtml(context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty())}</pre>"
+        val (pagesHtml, margins) = when {
+            lower.endsWith(".docx") -> parseDocxZip(file)
+            lower.endsWith(".doc") -> parseLegacyDoc(file) to listOf(64, 64, 64, 64)
+            else -> "<div class='a4-page'><pre class='plain'>${escapeHtml(file.readText())}</pre></div>" to listOf(48, 48, 48, 48)
         }
-        val bg = if (darkMode) "#0F172A" else "#FFFFFF"
-        val fg = if (darkMode) "#F1F5F9" else "#0F172A"
-        val border = if (darkMode) "#334155" else "#E2E8F0"
-        val headBg = if (darkMode) "#1E293B" else "#F8FAFC"
+        val deskBg = if (darkMode) "#0F172A" else "#E2E8F0"
+        val paperBg = if (darkMode) "#1E293B" else "#FFFFFF"
+        val fg = if (darkMode) "#F1F5F9" else "#111827"
+        val border = if (darkMode) "#475569" else "#CBD5E1"
+        val pad = "${margins[0]}px ${margins[1]}px ${margins[2]}px ${margins[3]}px"
         return """<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"/>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0"/>
-            <style>body{margin:0;padding:18px 16px 48px;background:$bg;color:$fg;font-family:-apple-system,Roboto,sans-serif;font-size:15px;line-height:1.65;}
-            h1{font-size:22px;margin:16px 0 8px;}h2{font-size:18px;margin:14px 0 6px;}h3{font-size:16px;margin:12px 0 6px;}
-            p{margin:0 0 10px;}.table-wrap{overflow-x:auto;margin:12px 0;}table{border-collapse:collapse;width:100%;font-size:14px;}
-            td{border:1px solid $border;padding:8px 10px;}tr:first-child td{background:$headBg;font-weight:600;}
-            .banner{background:$headBg;border-left:4px solid #0F766E;padding:10px;margin-bottom:14px;font-size:13px;}
-            .plain{white-space:pre-wrap;font-family:monospace;font-size:14px;}</style></head><body>$body</body></html>"""
+            <meta name="viewport" content="width=840, initial-scale=0.45, minimum-scale=0.3, maximum-scale=4.5, user-scalable=yes"/>
+            <style>
+              * { box-sizing: border-box; }
+              body { margin: 0; padding: 18px 14px 48px; background: $deskBg; font-family: "Times New Roman", Georgia, -apple-system, Roboto, serif; }
+              .a4-page {
+                width: 794px; min-height: 1123px; margin: 0 auto 20px; padding: $pad;
+                background: $paperBg; color: $fg;
+                box-shadow: 0 4px 20px rgba(15,23,42,0.16); border-radius: 3px;
+                font-size: 14.5px; line-height: 1.45; word-wrap: break-word;
+              }
+              h1 { font-size: 24px; margin: 12px 0 8px; font-weight: 700; }
+              h2 { font-size: 19px; margin: 10px 0 6px; font-weight: 700; }
+              h3 { font-size: 16px; margin: 8px 0 5px; font-weight: 600; }
+              p { margin: 0 0 8px; }
+              .list-item { display: list-item; list-style-type: disc; margin-left: 26px; }
+              table { border-collapse: collapse; width: 100%; margin: 10px 0; table-layout: auto; }
+              td { border: 1px solid $border; padding: 6px 8px; vertical-align: top; }
+              img { max-width: 100%; height: auto; display: inline-block; margin: 6px 0; }
+              .banner { background: #F0FDFA; color: #134E4A; border-left: 4px solid #0F766E; padding: 10px 12px; margin-bottom: 14px; font-family: sans-serif; font-size: 13px; }
+              .plain { white-space: pre-wrap; font-family: monospace; font-size: 13.5px; }
+            </style></head><body>$pagesHtml</body></html>"""
     }
 
-    private fun parseDocxZip(context: Context, uri: Uri): String {
+    private fun parseDocxZip(file: File): Pair<String, List<Int>> {
         var docXml: ByteArray? = null
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            ZipInputStream(input).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (entry.name.equals("word/document.xml", true)) { docXml = zis.readBytes(); break }
-                    entry = zis.nextEntry
+        var relsXml: ByteArray? = null
+        val media = mutableMapOf<String, ByteArray>()
+        ZipInputStream(FileInputStream(file)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                if (!e.isDirectory) {
+                    when {
+                        e.name.equals("word/document.xml", true) -> docXml = zis.readBytes()
+                        e.name.equals("word/_rels/document.xml.rels", true) -> relsXml = zis.readBytes()
+                        e.name.startsWith("word/media/", true) -> media[e.name.lowercase()] = zis.readBytes()
+                    }
                 }
+                e = zis.nextEntry
             }
         }
-        return docXml?.let { convertXml(ByteArrayInputStream(it)) } ?: "<p>Word içeriği okunamadı.</p>"
+        val rels = relsXml?.let { parseRels(it) }.orEmpty()
+        return docXml?.let { convertXml(ByteArrayInputStream(it), rels, media) }
+            ?: ("<div class='a4-page'><p>Word içeriği okunamadı.</p></div>" to listOf(72, 72, 72, 72))
     }
 
-    private fun convertXml(stream: InputStream): String {
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-        parser.setInput(stream, "UTF-8")
-        val out = StringBuilder()
+    private fun parseRels(bytes: ByteArray): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        val p = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false); setInput(ByteArrayInputStream(bytes), "UTF-8") }
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            if (ev == XmlPullParser.START_TAG && p.name == "Relationship") {
+                val id = p.getAttributeValue(null, "Id"); val t = p.getAttributeValue(null, "Target")
+                if (id != null && t != null) map[id] = t
+            }
+            ev = p.next()
+        }
+        return map
+    }
+
+    private fun convertXml(stream: InputStream, rels: Map<String, String>, media: Map<String, ByteArray>): Pair<String, List<Int>> {
+        val p = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); setInput(stream, "UTF-8") }
+        val out = StringBuilder("<div class='a4-page'>")
         val pBuf = StringBuilder()
-        var inTbl = false; var inP = false; var inR = false; var inPPr = false; var inRPr = false
-        var pStyle = ""; var b = false; var it = false; var u = false
-        var ev = parser.eventType
+        var margins = listOf(72, 72, 72, 72)
+
+        var inTbl = false; var inTcPr = false; var inP = false; var inPPr = false; var inR = false; var inRPr = false
+        var tcSpan = 1; var tcFill = ""; var tcOpened = false
+        var pStyle = ""; var pAlign = ""; var pIndLeft = 0; var pIsList = false
+        var b = false; var it = false; var u = false; var strike = false; var rColor = ""; var rSizePt = 0f; var rBg = ""
+
+        fun attr(name: String): String? =
+            p.getAttributeValue(null, name)
+                ?: p.getAttributeValue("http://schemas.openxmlformats.org/wordprocessingml/2006/main", name)
+                ?: p.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", name)
+
+        var ev = p.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
             when (ev) {
-                XmlPullParser.START_TAG -> when (parser.name) {
-                    "tbl" -> { inTbl = true; out.append("<div class='table-wrap'><table>") }
+                XmlPullParser.START_TAG -> when (p.name) {
+                    "pgMar" -> {
+                        val top = ((attr("top")?.toIntOrNull() ?: 1440) / 20f * 1.33f).toInt().coerceIn(28, 120)
+                        val right = ((attr("right")?.toIntOrNull() ?: 1440) / 20f * 1.33f).toInt().coerceIn(28, 120)
+                        val bottom = ((attr("bottom")?.toIntOrNull() ?: 1440) / 20f * 1.33f).toInt().coerceIn(28, 120)
+                        val left = ((attr("left")?.toIntOrNull() ?: 1440) / 20f * 1.33f).toInt().coerceIn(28, 120)
+                        margins = listOf(top, right, bottom, left)
+                    }
+                    "tbl" -> { inTbl = true; out.append("<table>") }
                     "tr" -> if (inTbl) out.append("<tr>")
-                    "tc" -> if (inTbl) out.append("<td>")
-                    "p" -> { inP = true; pStyle = ""; pBuf.setLength(0) }
-                    "pPr" -> if (inP) inPPr = true
-                    "pStyle" -> if (inPPr) pStyle = parser.getAttributeValue(null, "val")
-                        ?: parser.getAttributeValue("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "val") ?: ""
-                    "r" -> { inR = true; b = false; it = false; u = false }
-                    "rPr" -> if (inR) inRPr = true
-                    "b" -> if (inRPr) b = true
-                    "i" -> if (inRPr) it = true
-                    "u" -> if (inRPr) u = true
-                    "t" -> if (inR) {
-                        val txt = escapeHtml(parser.nextText())
-                        if (txt.isNotEmpty()) {
-                            if (b) pBuf.append("<strong>"); if (it) pBuf.append("<em>"); if (u) pBuf.append("<u>")
-                            pBuf.append(txt)
-                            if (u) pBuf.append("</u>"); if (it) pBuf.append("</em>"); if (b) pBuf.append("</strong>")
+                    "tc" -> if (inTbl) { tcSpan = 1; tcFill = ""; tcOpened = false }
+                    "tcPr" -> if (inTbl) inTcPr = true
+                    "gridSpan" -> if (inTcPr) tcSpan = attr("val")?.toIntOrNull() ?: 1
+                    "shd" -> {
+                        val fill = attr("fill").orEmpty()
+                        if (fill.length == 6 && !fill.equals("auto", true)) {
+                            if (inTcPr) tcFill = "#$fill" else if (inRPr) rBg = "#$fill"
                         }
                     }
-                    "br" -> if (inP) pBuf.append("<br/>")
+                    "p" -> {
+                        if (inTbl && !tcOpened) {
+                            val spanAttr = if (tcSpan > 1) " colspan='$tcSpan'" else ""
+                            val styleAttr = if (tcFill.isNotEmpty()) " style='background:$tcFill;'" else ""
+                            out.append("<td$spanAttr$styleAttr>")
+                            tcOpened = true
+                        }
+                        inP = true; pStyle = ""; pAlign = ""; pIndLeft = 0; pIsList = false; pBuf.setLength(0)
+                    }
+                    "pPr" -> if (inP) inPPr = true
+                    "pStyle" -> if (inPPr) pStyle = attr("val").orEmpty()
+                    "jc" -> if (inPPr) pAlign = when (attr("val")) {
+                        "center" -> "center"; "right" -> "right"; "both" -> "justify"; else -> "left"
+                    }
+                    "ind" -> if (inPPr) pIndLeft = ((attr("left")?.toIntOrNull() ?: 0) / 20f * 1.2f).toInt().coerceIn(0, 180)
+                    "numPr" -> if (inPPr) pIsList = true
+                    "r" -> { inR = true; b = false; it = false; u = false; strike = false; rColor = ""; rSizePt = 0f; rBg = "" }
+                    "rPr" -> if (inR) inRPr = true
+                    "b" -> if (inRPr && attr("val") != "0" && attr("val") != "false") b = true
+                    "i" -> if (inRPr && attr("val") != "0" && attr("val") != "false") it = true
+                    "u" -> if (inRPr && attr("val") != "none") u = true
+                    "strike" -> if (inRPr) strike = true
+                    "color" -> if (inRPr) {
+                        val c = attr("val").orEmpty()
+                        if (c.length == 6 && !c.equals("auto", true)) rColor = "#$c"
+                    }
+                    "sz" -> if (inRPr) rSizePt = (attr("val")?.toFloatOrNull() ?: 0f) / 2f
+                    "blip" -> if (inP) {
+                        val rId = attr("embed")
+                        val target = rId?.let { rels[it] }
+                        val key = target?.let { if (it.startsWith("word/", true)) it.lowercase() else "word/${it.removePrefix("/")}".lowercase() }
+                        val imgBytes = key?.let { media[it] }
+                        if (imgBytes != null) {
+                            val ext = key.substringAfterLast('.', "png")
+                            val mime = if (ext == "jpg" || ext == "jpeg") "image/jpeg" else "image/$ext"
+                            val b64 = Base64.encodeToString(imgBytes, Base64.NO_WRAP)
+                            pBuf.append("<img src='data:$mime;base64,$b64'/>")
+                        }
+                    }
+                    "t" -> if (inR) {
+                        val txt = escapeHtml(p.nextText())
+                        if (txt.isNotEmpty()) {
+                            val styles = buildString {
+                                if (rColor.isNotEmpty()) append("color:$rColor;")
+                                if (rSizePt >= 6f) append("font-size:${rSizePt}pt;")
+                                if (rBg.isNotEmpty()) append("background:$rBg;")
+                                if (b) append("font-weight:700;")
+                                if (it) append("font-style:italic;")
+                                if (u) append("text-decoration:underline;")
+                                if (strike) append("text-decoration:line-through;")
+                            }
+                            if (styles.isNotEmpty()) pBuf.append("<span style='$styles'>$txt</span>") else pBuf.append(txt)
+                        }
+                    }
+                    "br" -> if (inP) {
+                        if (attr("type") == "page" && !inTbl) {
+                            out.append("<p>$pBuf</p></div><div class='a4-page'>")
+                            pBuf.setLength(0)
+                        } else pBuf.append("<br/>")
+                    }
                     "tab" -> if (inP) pBuf.append("&nbsp;&nbsp;&nbsp;&nbsp;")
                 }
-                XmlPullParser.END_TAG -> when (parser.name) {
+                XmlPullParser.END_TAG -> when (p.name) {
+                    "tcPr" -> inTcPr = false
                     "pPr" -> inPPr = false; "rPr" -> inRPr = false; "r" -> inR = false
                     "p" -> if (inP) {
                         val tag = when {
@@ -985,45 +1291,161 @@ private object DocxParser {
                             pStyle.contains("Heading3", true) -> "h3"
                             else -> "p"
                         }
-                        if (pBuf.isNotBlank()) out.append("<$tag>$pBuf</$tag>")
+                        val st = buildString {
+                            if (pAlign.isNotEmpty()) append("text-align:$pAlign;")
+                            if (pIndLeft > 0) append("margin-left:${pIndLeft}px;")
+                        }
+                        val cls = if (pIsList) " class='list-item'" else ""
+                        val stAttr = if (st.isNotEmpty()) " style='$st'" else ""
+                        if (pBuf.isNotBlank()) out.append("<$tag$cls$stAttr>$pBuf</$tag>") else if (!inTbl) out.append("<div style='height:10px'></div>")
                         inP = false
                     }
-                    "tc" -> if (inTbl) out.append("</td>")
+                    "tc" -> if (inTbl) {
+                        if (!tcOpened) out.append("<td>")
+                        out.append("</td>")
+                        tcOpened = false
+                    }
                     "tr" -> if (inTbl) out.append("</tr>")
-                    "tbl" -> if (inTbl) { inTbl = false; out.append("</table></div>") }
+                    "tbl" -> if (inTbl) { inTbl = false; out.append("</table>") }
                 }
             }
-            ev = parser.next()
+            ev = p.next()
         }
-        return if (out.isBlank()) "<p>Belgede metin bulunamadı.</p>" else out.toString()
+        out.append("</div>")
+        return out.toString() to margins
     }
 
-    private fun parseLegacyDoc(context: Context, uri: Uri): String {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return "<p>Dosya okunamadı.</p>"
-        val raw = String(bytes, Charset.forName("UTF-16LE"))
+    private fun parseLegacyDoc(file: File): String {
+        val raw = String(file.readBytes(), Charset.forName("UTF-16LE"))
         val lines = Regex("[\\p{L}\\p{N}\\p{P} ]{12,}").findAll(raw).map { it.value.trim() }
             .filter { it.length >= 12 && !it.contains("Root Entry") }.distinct().take(400).toList()
         return buildString {
-            append("<div class='banner'>Eski .doc formatı temel metin modunda açıldı. Tam görünüm için .docx önerilir.</div>")
+            append("<div class='a4-page'><div class='banner'>Eski .doc formatı metin modunda açıldı. Birebir A4 görünümü için .docx kullanın.</div>")
             lines.forEach { append("<p>").append(escapeHtml(it)).append("</p>") }
+            append("</div>")
         }
     }
 
     private fun escapeHtml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
 
+private object PptxParser {
+    fun parseToHtml(file: File, fileName: String): String {
+        if (!fileName.lowercase().endsWith(".pptx")) {
+            return "<!DOCTYPE html><html><body style='font-family:sans-serif;padding:24px;'>Eski .ppt formatı doğrudan desteklenmiyor. Lütfen .pptx olarak kaydedin.</body></html>"
+        }
+        val slides = mutableMapOf<Int, ByteArray>()
+        val slideRels = mutableMapOf<Int, ByteArray>()
+        val media = mutableMapOf<String, ByteArray>()
+
+        ZipInputStream(FileInputStream(file)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                if (!e.isDirectory) {
+                    val mSlide = Regex("ppt/slides/slide(\\d+)\\.xml", RegexOption.IGNORE_CASE).matchEntire(e.name)
+                    val mRel = Regex("ppt/slides/_rels/slide(\\d+)\\.xml\\.rels", RegexOption.IGNORE_CASE).matchEntire(e.name)
+                    when {
+                        mSlide != null -> slides[mSlide.groupValues[1].toInt()] = zis.readBytes()
+                        mRel != null -> slideRels[mRel.groupValues[1].toInt()] = zis.readBytes()
+                        e.name.startsWith("ppt/media/", true) -> media[e.name.lowercase()] = zis.readBytes()
+                    }
+                }
+                e = zis.nextEntry
+            }
+        }
+
+        val sortedNums = slides.keys.sorted()
+        val body = StringBuilder()
+        sortedNums.forEachIndexed { idx, num ->
+            val rels = slideRels[num]?.let { parseRels(it) }.orEmpty()
+            val slideHtml = renderSlideXml(slides[num]!!, rels, media)
+            body.append("<div class='slide'><div class='slide-num'>Slayt ${idx + 1} / ${sortedNums.size}</div>$slideHtml</div>")
+        }
+
+        return """<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"/>
+            <meta name="viewport" content="width=980, initial-scale=0.38, minimum-scale=0.25, maximum-scale=4.0, user-scalable=yes"/>
+            <style>
+              body { margin: 0; padding: 18px 14px 48px; background: #E2E8F0; font-family: -apple-system, Roboto, sans-serif; }
+              .slide { position: relative; width: 920px; min-height: 518px; margin: 0 auto 22px; padding: 42px 48px 36px;
+                background: #FFFFFF; color: #0F172A; border-radius: 10px; box-shadow: 0 4px 18px rgba(15,23,42,0.14); box-sizing: border-box; }
+              .slide-num { position: absolute; top: 12px; right: 16px; background: #FEF3C7; color: #92400E; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 700; }
+              p { margin: 0 0 12px; font-size: 20px; line-height: 1.45; }
+              p:first-of-type { font-size: 28px; font-weight: 700; color: #0F766E; margin-bottom: 18px; }
+              img { max-width: 100%; max-height: 360px; object-fit: contain; display: block; margin: 12px auto; border-radius: 6px; }
+              table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 16px; }
+              td { border: 1px solid #CBD5E1; padding: 8px 10px; }
+            </style></head><body>$body</body></html>"""
+    }
+
+    private fun parseRels(bytes: ByteArray): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        val p = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false); setInput(ByteArrayInputStream(bytes), "UTF-8") }
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            if (ev == XmlPullParser.START_TAG && p.name == "Relationship") {
+                val id = p.getAttributeValue(null, "Id"); val t = p.getAttributeValue(null, "Target")
+                if (id != null && t != null) map[id] = t
+            }
+            ev = p.next()
+        }
+        return map
+    }
+
+    private fun renderSlideXml(bytes: ByteArray, rels: Map<String, String>, media: Map<String, ByteArray>): String {
+        val p = Xml.newPullParser().apply { setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); setInput(ByteArrayInputStream(bytes), "UTF-8") }
+        val out = StringBuilder()
+        val pBuf = StringBuilder()
+        var inP = false; var inTbl = false
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            when (ev) {
+                XmlPullParser.START_TAG -> when (p.name) {
+                    "tbl" -> { inTbl = true; out.append("<table>") }
+                    "tr" -> if (inTbl) out.append("<tr>")
+                    "tc" -> if (inTbl) out.append("<td>")
+                    "p" -> { inP = true; pBuf.setLength(0) }
+                    "t" -> if (inP) pBuf.append(p.nextText().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+                    "blip" -> {
+                        val rId = p.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed")
+                            ?: p.getAttributeValue(null, "embed")
+                        val target = rId?.let { rels[it] }
+                        val key = target?.replace("../", "ppt/")?.lowercase()
+                        val imgBytes = key?.let { media[it] }
+                        if (imgBytes != null) {
+                            val ext = key.substringAfterLast('.', "png")
+                            val mime = if (ext == "jpg" || ext == "jpeg") "image/jpeg" else "image/$ext"
+                            out.append("<img src='data:$mime;base64,${Base64.encodeToString(imgBytes, Base64.NO_WRAP)}'/>")
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> when (p.name) {
+                    "p" -> if (inP) {
+                        if (pBuf.isNotBlank()) out.append("<p>$pBuf</p>")
+                        inP = false
+                    }
+                    "tc" -> if (inTbl) out.append("</td>")
+                    "tr" -> if (inTbl) out.append("</tr>")
+                    "tbl" -> if (inTbl) { inTbl = false; out.append("</table>") }
+                }
+            }
+            ev = p.next()
+        }
+        return out.toString()
+    }
+}
+
 private object XlsxParser {
-    fun parse(context: Context, uri: Uri, fileName: String): ExcelWorkbook {
+    fun parse(file: File, fileName: String): ExcelWorkbook {
         val lower = fileName.lowercase()
         return when {
-            lower.endsWith(".csv") -> parseCsv(context, uri)
-            lower.endsWith(".xlsx") -> parseXlsx(context, uri)
+            lower.endsWith(".csv") -> parseCsv(file)
+            lower.endsWith(".xlsx") -> parseXlsx(file)
             else -> ExcelWorkbook(emptyList(), "Eski .xls formatı yerine .xlsx veya .csv dosyası açın.")
         }
     }
 
-    private fun parseCsv(context: Context, uri: Uri): ExcelWorkbook {
-        val lines = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readLines() }.orEmpty()
+    private fun parseCsv(file: File): ExcelWorkbook {
+        val lines = file.readLines()
         val rows = lines.take(2000).map { line ->
             val sep = if (line.count { it == ';' } > line.count { it == ',' }) ';' else ','
             line.split(sep).map { it.trim().trim('"') }
@@ -1032,18 +1454,16 @@ private object XlsxParser {
         return ExcelWorkbook(listOf(ExcelSheet("CSV", rows.map { if (it.size < cols) it + List(cols - it.size) { "" } else it }, cols)))
     }
 
-    private fun parseXlsx(context: Context, uri: Uri): ExcelWorkbook {
+    private fun parseXlsx(file: File): ExcelWorkbook {
         val entries = mutableMapOf<String, ByteArray>()
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            ZipInputStream(input).use { zis ->
-                var e = zis.nextEntry
-                while (e != null) {
-                    if (!e.isDirectory && (e.name == "xl/sharedStrings.xml" || e.name == "xl/workbook.xml" ||
-                            e.name == "xl/_rels/workbook.xml.rels" || e.name.startsWith("xl/worksheets/sheet"))) {
-                        entries[e.name] = zis.readBytes()
-                    }
-                    e = zis.nextEntry
+        ZipInputStream(FileInputStream(file)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                if (!e.isDirectory && (e.name == "xl/sharedStrings.xml" || e.name == "xl/workbook.xml" ||
+                        e.name == "xl/_rels/workbook.xml.rels" || e.name.startsWith("xl/worksheets/sheet"))) {
+                    entries[e.name] = zis.readBytes()
                 }
+                e = zis.nextEntry
             }
         }
         val shared = entries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) }.orEmpty()
@@ -1168,26 +1588,10 @@ private fun detectDocType(name: String, mime: String?): DocType {
         l.endsWith(".pdf") || m.contains("pdf") -> DocType.PDF
         l.endsWith(".docx") || l.endsWith(".doc") || m.contains("word") -> DocType.WORD
         l.endsWith(".xlsx") || l.endsWith(".xls") || l.endsWith(".csv") || m.contains("excel") || m.contains("sheet") || m.contains("csv") -> DocType.EXCEL
-        l.endsWith(".txt") || m.startsWith("text/") -> DocType.TEXT
+        l.endsWith(".pptx") || l.endsWith(".ppt") || m.contains("presentation") || m.contains("powerpoint") -> DocType.SLIDE
+        l.endsWith(".txt") || l.endsWith(".md") || m.startsWith("text/") -> DocType.TEXT
         else -> DocType.UNKNOWN
     }
-}
-
-private fun queryDocMetadata(context: Context, uri: Uri): RecentDoc {
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Belge"
-    var size = -1L
-    runCatching {
-        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
-            if (c.moveToFirst()) {
-                if (nIdx >= 0) c.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
-                if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
-            }
-        }
-    }
-    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-    return RecentDoc(uri.toString(), name, detectDocType(name, mime), size, System.currentTimeMillis())
 }
 
 private fun formatFileSize(bytes: Long): String = when {
