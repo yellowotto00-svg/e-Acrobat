@@ -1260,7 +1260,8 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var offsetY by remember { mutableFloatStateOf(0f) }
     var showJumpDialog by remember { mutableStateOf(false) }
 
-    val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(35) }
+    val bitmapCache = remember(file.absolutePath) { LruCache<Int, Bitmap>(16) }
+    val zipLock = remember(file.absolutePath) { Any() }
 
     DisposableEffect(file.absolutePath) {
         if (!fileName.lowercase().endsWith(".pptx")) {
@@ -1276,10 +1277,30 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                 errorMsg = "Sunum açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
             }
         }
-        onDispose { slideCache.evictAll(); runCatching { zipFile?.close() } }
+        onDispose { bitmapCache.evictAll(); runCatching { zipFile?.close() } }
     }
 
     val currentSlide by remember { derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, maxOf(1, slideNums.size)) } }
+
+    LaunchedEffect(currentSlide, zipFile, slideNums) {
+        val zf = zipFile ?: return@LaunchedEffect
+        if (slideNums.isEmpty()) return@LaunchedEffect
+        val idx = (currentSlide - 1).coerceIn(0, slideNums.lastIndex)
+        val targets = listOf(idx, idx + 1, idx + 2, idx - 1).filter { it in slideNums.indices }.map { slideNums[it] }
+        withContext(Dispatchers.IO) {
+            for (sNum in targets) {
+                if (bitmapCache.get(sNum) == null) {
+                    runCatching {
+                        val positioned = synchronized(zipLock) {
+                            PptxCanvasEngine.loadSlide(zf, sNum, slideSize.first, slideSize.second)
+                        }
+                        val bmp = PptxSlideRenderer.renderSlide(positioned, 1440)
+                        bitmapCache.put(sNum, bmp)
+                    }
+                }
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -1337,11 +1358,11 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 78.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
                     ) {
                         itemsIndexed(slideNums, key = { _, slideNum -> slideNum }) { idx, slideNum ->
-                            PositionedSlideCard(zipFile!!, idx + 1, slideNums.size, slideNum, slideSize.first, slideSize.second, slideCache)
+                            PositionedSlideCard(zipFile!!, zipLock, idx + 1, slideNums.size, slideNum, slideSize.first, slideSize.second, bitmapCache)
                         }
                     }
                     FastScrollbar(listState = listState, itemCount = slideNums.size, labelPrefix = "Slayt", modifier = Modifier.align(Alignment.CenterEnd))
@@ -1379,301 +1400,60 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
 @Composable
 private fun PositionedSlideCard(
     zipFile: ZipFile,
+    zipLock: Any,
     displayIndex: Int,
     totalSlides: Int,
     slideNum: Int,
     slideW: Long,
     slideH: Long,
-    cache: LruCache<Int, PositionedSlide>
+    cache: LruCache<Int, Bitmap>
 ) {
-    var slide by remember(slideNum) { mutableStateOf(cache.get(slideNum)) }
+    var bmp by remember(slideNum) { mutableStateOf(cache.get(slideNum)) }
     LaunchedEffect(slideNum) {
-        if (slide == null) {
-            delay(45); slide = withContext(Dispatchers.IO) {
-                cache.get(slideNum) ?: PptxCanvasEngine.loadSlide(zipFile, slideNum, slideW, slideH).also { cache.put(slideNum, it) }
+        if (bmp == null) {
+            delay(16)
+            val cached = cache.get(slideNum)
+            if (cached != null) {
+                bmp = cached
+            } else {
+                val rendered = withContext(Dispatchers.IO) {
+                    cache.get(slideNum) ?: runCatching {
+                        val positioned = synchronized(zipLock) {
+                            PptxCanvasEngine.loadSlide(zipFile, slideNum, slideW, slideH)
+                        }
+                        PptxSlideRenderer.renderSlide(positioned, 1440).also { cache.put(slideNum, it) }
+                    }.getOrNull()
+                }
+                if (rendered != null) bmp = rendered
             }
         }
     }
-    val fallbackRatio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.0f, 2.4f)
-    val s = slide
+    val ratio = (slideW.toFloat() / maxOf(1L, slideH).toFloat()).coerceIn(1.0f, 2.4f)
+    val currentBmp = bmp
 
     Card(
         shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = s?.backgroundColor ?: Color.White),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier.fillMaxWidth().aspectRatio(fallbackRatio)
+        modifier = Modifier.fillMaxWidth().aspectRatio(ratio)
     ) {
-        if (s == null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(strokeWidth = 2.dp, color = SlideAccent)
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (currentBmp == null) {
+                CircularProgressIndicator(strokeWidth = 2.dp, color = SlideAccent, modifier = Modifier.align(Alignment.Center))
+            } else {
+                Image(
+                    bitmap = remember(currentBmp) { currentBmp.asImageBitmap() },
+                    contentDescription = "Slayt $displayIndex",
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
-        } else {
-            val diamondShape = remember { GenericShape { sz, _ -> moveTo(sz.width / 2f, 0f); lineTo(sz.width, sz.height / 2f); lineTo(sz.width / 2f, sz.height); lineTo(0f, sz.height / 2f); close() } }
-            val triangleShape = remember { GenericShape { sz, _ -> moveTo(sz.width / 2f, 0f); lineTo(sz.width, sz.height); lineTo(0f, sz.height); close() } }
-            val rtTriangleShape = remember { GenericShape { sz, _ -> moveTo(0f, 0f); lineTo(sz.width, sz.height); lineTo(0f, sz.height); close() } }
-            val parallelogramShape = remember { GenericShape { sz, _ -> moveTo(sz.width * 0.18f, 0f); lineTo(sz.width, 0f); lineTo(sz.width * 0.82f, sz.height); lineTo(0f, sz.height); close() } }
-            val trapezoidShape = remember { GenericShape { sz, _ -> moveTo(sz.width * 0.18f, 0f); lineTo(sz.width * 0.82f, 0f); lineTo(sz.width, sz.height); lineTo(0f, sz.height); close() } }
-            val chevronShape = remember { GenericShape { sz, _ -> moveTo(0f, 0f); lineTo(sz.width * 0.78f, 0f); lineTo(sz.width, sz.height / 2f); lineTo(sz.width * 0.78f, sz.height); lineTo(0f, sz.height); lineTo(sz.width * 0.22f, sz.height / 2f); close() } }
-            val pentagonShape = remember { GenericShape { sz, _ -> moveTo(0f, 0f); lineTo(sz.width * 0.78f, 0f); lineTo(sz.width, sz.height / 2f); lineTo(sz.width * 0.78f, sz.height); lineTo(0f, sz.height); close() } }
-            val hexagonShape = remember { GenericShape { sz, _ -> moveTo(sz.width * 0.2f, 0f); lineTo(sz.width * 0.8f, 0f); lineTo(sz.width, sz.height / 2f); lineTo(sz.width * 0.8f, sz.height); lineTo(sz.width * 0.2f, sz.height); lineTo(0f, sz.height / 2f); close() } }
-            val starShape = remember {
-                GenericShape { sz, _ ->
-                    val cx = sz.width / 2f; val cy = sz.height / 2f
-                    val outerR = minOf(cx, cy); val innerR = outerR * 0.42f
-                    for (i in 0 until 10) {
-                        val r = if (i % 2 == 0) outerR else innerR
-                        val ang = Math.toRadians((i * 36.0) - 90.0)
-                        val px = cx + (r * kotlin.math.cos(ang)).toFloat()
-                        val py = cy + (r * kotlin.math.sin(ang)).toFloat()
-                        if (i == 0) moveTo(px, py) else lineTo(px, py)
-                    }
-                    close()
-                }
-            }
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(s.aspectRatio)
-                    .background(s.backgroundColor)
-                    .then(
-                        if (s.backgroundGradient != null && s.backgroundGradient.colors.size >= 2) {
-                            Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(s.backgroundGradient.colors))
-                        } else Modifier
-                    )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color(0xAA0F172A),
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
             ) {
-                val density = LocalDensity.current
-                val ptToDp = maxWidth.value / maxOf(1f, s.slideWidthPt)
-                val cw = maxWidth
-                val ch = maxHeight
-
-                s.backgroundBitmap?.let { bmp ->
-                    Image(
-                        bitmap = remember(bmp) { bmp.asImageBitmap() },
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                val sortedElements = remember(s) { s.elements.sortedBy { it.zOrder } }; sortedElements.forEach { el ->
-                    val ex = cw * el.xFrac
-                    val ey = ch * el.yFrac
-                    val ew = (cw * el.wFrac).coerceAtLeast(1.dp)
-                    val eh = (ch * el.hFrac).coerceAtLeast(1.dp)
-                    val strokeWidthDp = (el.borderWidthPt * ptToDp).coerceAtLeast(0.5f).dp
-
-                    if (el.isConnector) {
-                        Canvas(
-                            modifier = Modifier
-                                .offset(x = ex, y = ey)
-                                .size(width = ew, height = eh)
-                                .then(if (el.rotDeg != 0f) Modifier.graphicsLayer { rotationZ = el.rotDeg } else Modifier)
-                        ) {
-                            val sx = if (el.flipH) size.width else 0f
-                            val sy = if (el.flipV) size.height else 0f
-                            val endX = if (el.flipH) 0f else size.width
-                            val endY = if (el.flipV) 0f else size.height
-                            val lineColor = el.borderColor ?: el.bgColor ?: Color(0xFF334155)
-                            val strokePx = with(density) { strokeWidthDp.toPx() }.coerceAtLeast(1f)
-                            val dashEffect = if (el.isDashed) androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(strokePx * 4f, strokePx * 2.5f)) else null
-                            drawLine(color = lineColor, start = Offset(sx, sy), end = Offset(endX, endY), strokeWidth = strokePx, pathEffect = dashEffect)
-                            fun drawArrowHead(tipX: Float, tipY: Float, fromX: Float, fromY: Float) {
-                                val angle = kotlin.math.atan2((tipY - fromY).toDouble(), (tipX - fromX).toDouble())
-                                val headLen = (strokePx * 4f).coerceIn(6f, 18f)
-                                val path = Path().apply {
-                                    moveTo(tipX, tipY)
-                                    lineTo((tipX - headLen * kotlin.math.cos(angle - Math.PI / 6)).toFloat(), (tipY - headLen * kotlin.math.sin(angle - Math.PI / 6)).toFloat())
-                                    lineTo((tipX - headLen * kotlin.math.cos(angle + Math.PI / 6)).toFloat(), (tipY - headLen * kotlin.math.sin(angle + Math.PI / 6)).toFloat())
-                                    close()
-                                }
-                                drawPath(path = path, color = lineColor)
-                            }
-                            if (el.hasArrowEnd) drawArrowHead(endX, endY, sx, sy)
-                            if (el.hasArrowStart) drawArrowHead(sx, sy, endX, endY)
-                        }
-                    } else {
-                        val shape = when (el.shapeKind.lowercase(Locale.ROOT)) {
-                            "roundrect", "round_rect", "rounded" -> RoundedCornerShape(6.dp)
-                            "ellipse", "circle", "oval" -> CircleShape
-                            "diamond" -> diamondShape
-                            "triangle" -> triangleShape
-                            "rttriangle" -> rtTriangleShape
-                            "parallelogram" -> parallelogramShape
-                            "trapezoid" -> trapezoidShape
-                            "chevron" -> chevronShape
-                            "pentagon" -> pentagonShape
-                            "hexagon" -> hexagonShape
-                            "star" -> starShape
-                            "arrow", "rightarrow", "right_arrow" -> GenericShape { sz, _ -> moveTo(0f, sz.height * 0.22f); lineTo(sz.width * 0.72f, sz.height * 0.22f); lineTo(sz.width * 0.72f, 0f); lineTo(sz.width, sz.height * 0.5f); lineTo(sz.width * 0.72f, sz.height); lineTo(sz.width * 0.72f, sz.height * 0.78f); lineTo(0f, sz.height * 0.78f); close() }
-                            "leftarrow", "left_arrow" -> GenericShape { sz, _ -> moveTo(sz.width, sz.height * 0.22f); lineTo(sz.width * 0.28f, sz.height * 0.22f); lineTo(sz.width * 0.28f, 0f); lineTo(0f, sz.height * 0.5f); lineTo(sz.width * 0.28f, sz.height); lineTo(sz.width * 0.28f, sz.height * 0.78f); lineTo(sz.width, sz.height * 0.78f); close() }
-                            "downarrow", "down_arrow" -> GenericShape { sz, _ -> moveTo(sz.width * 0.22f, 0f); lineTo(sz.width * 0.78f, 0f); lineTo(sz.width * 0.78f, sz.height * 0.68f); lineTo(sz.width, sz.height * 0.68f); lineTo(sz.width * 0.5f, sz.height); lineTo(0f, sz.height * 0.68f); lineTo(sz.width * 0.22f, sz.height * 0.68f); close() }
-                            "uparrow", "up_arrow" -> GenericShape { sz, _ -> moveTo(sz.width * 0.5f, 0f); lineTo(sz.width, sz.height * 0.32f); lineTo(sz.width * 0.78f, sz.height * 0.32f); lineTo(sz.width * 0.78f, sz.height); lineTo(sz.width * 0.22f, sz.height); lineTo(sz.width * 0.22f, sz.height * 0.32f); lineTo(0f, sz.height * 0.32f); close() }
-                            else -> androidx.compose.ui.graphics.RectangleShape
-                        }
-                        val hasGrad = el.bgGradient != null && el.bgGradient.colors.size >= 2
-                        val showBox = el.paragraphs.isNotEmpty() || el.bgColor != null || hasGrad || el.borderColor != null || el.clipToShape
-                        val vAlign = when (el.verticalAnchor) {
-                            "ctr" -> Alignment.Center
-                            "b" -> Alignment.BottomStart
-                            else -> Alignment.TopStart
-                        }
-                        val vArrangement = when (el.verticalAnchor) {
-                            "ctr" -> Arrangement.Center
-                            "b" -> Arrangement.Bottom
-                            else -> Arrangement.Top
-                        }
-                        Box(
-                            modifier = Modifier
-                                .offset(x = ex, y = ey)
-                                .size(width = ew, height = eh)
-                                .then(if (el.rotDeg != 0f) Modifier.graphicsLayer { rotationZ = el.rotDeg } else Modifier)
-                                .then(if (showBox && (el.bgColor != null || hasGrad || el.clipToShape)) Modifier.clip(shape) else Modifier)
-                                .then(
-                                    if (showBox && hasGrad) Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(el.bgGradient!!.colors))
-                                    else if (showBox && el.bgColor != null) Modifier.background(el.bgColor)
-                                    else Modifier
-                                )
-                                .then(if (showBox && el.borderColor != null) Modifier.border(strokeWidthDp, el.borderColor, shape) else Modifier),
-                            contentAlignment = vAlign
-                        ) {
-                            el.bitmap?.let { bmp ->
-                                Image(
-                                    bitmap = remember(bmp) { bmp.asImageBitmap() },
-                                    contentDescription = null,
-                                    contentScale = ContentScale.FillBounds,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            if (el.paragraphs.isNotEmpty()) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize().padding(if (el.wFrac < 0.16f || el.hFrac < 0.12f) 1.dp else 2.5.dp),
-                                    verticalArrangement = vArrangement
-                                ) {
-                                    el.paragraphs.forEach { para ->
-                                        val align = when (para.align) {
-                                            "ctr" -> TextAlign.Center
-                                            "r" -> TextAlign.End
-                                            "just" -> TextAlign.Justify
-                                            else -> TextAlign.Start
-                                        }
-                                        val annotated = buildAnnotatedString {
-                                            if (para.bullet.isNotEmpty()) {
-                                                val firstRun = para.runs.firstOrNull()
-                                                val bSp = with(density) { ((firstRun?.fontSizePt ?: 16f) * ptToDp * 0.88f).coerceAtLeast(4.2f).dp.toSp() }
-                                                withStyle(SpanStyle(color = firstRun?.color ?: InkDark, fontSize = bSp)) {
-                                                    append(para.bullet)
-                                                }
-                                            }
-                                            para.runs.forEach { run ->
-                                                val spSize = with(density) { (run.fontSizePt * ptToDp * 0.88f).coerceAtLeast(4.2f).dp.toSp() }
-                                                val deco = when {
-                                                    run.underline && run.strike -> androidx.compose.ui.text.style.TextDecoration.combine(listOf(androidx.compose.ui.text.style.TextDecoration.Underline, androidx.compose.ui.text.style.TextDecoration.LineThrough))
-                                                    run.underline -> androidx.compose.ui.text.style.TextDecoration.Underline
-                                                    run.strike -> androidx.compose.ui.text.style.TextDecoration.LineThrough
-                                                    else -> androidx.compose.ui.text.style.TextDecoration.None
-                                                }
-                                                withStyle(
-                                                    SpanStyle(
-                                                        color = run.color,
-                                                        fontSize = spSize,
-                                                        fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal,
-                                                        fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
-                                                        textDecoration = deco
-                                                    )
-                                                ) {
-                                                    append(run.text)
-                                                }
-                                            }
-                                        }
-                                        if (annotated.isNotEmpty()) {
-                                            Text(
-                                                text = annotated,
-                                                textAlign = align,
-                                                softWrap = true,
-                                                overflow = TextOverflow.Visible,
-                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            val td = el.tableData
-                            if (td != null && td.rows.isNotEmpty()) {
-                                val tableFontSp = with(density) { (10.5f * ptToDp).coerceAtLeast(4.5f).dp.toSp() }
-                                Column(modifier = Modifier.fillMaxSize().border(0.6.dp, Color(0xFF94A3B8))) {
-                                    td.rows.forEachIndexed { rIdx, row ->
-                                        Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                                            var colCursor = 0
-                                            row.forEach { cell ->
-                                                var spanWeight = 0f
-                                                for (k in 0 until cell.colSpan) {
-                                                    spanWeight += td.colWeights.getOrElse(colCursor + k) { 1f }
-                                                }
-                                                colCursor += cell.colSpan
-                                                val cellBg = cell.bgColor ?: if (rIdx == 0) Color(0xFFF1F5F9) else Color.White
-                                                val cellAlign = when (cell.align) {
-                                                    "ctr" -> TextAlign.Center
-                                                    "r" -> TextAlign.End
-                                                    else -> TextAlign.Start
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(spanWeight.coerceAtLeast(0.05f))
-                                                        .fillMaxHeight()
-                                                        .background(cellBg)
-                                                        .border(0.4.dp, Color(0xFFCBD5E1))
-                                                        .padding(horizontal = 2.dp, vertical = 1.dp),
-                                                    contentAlignment = Alignment.CenterStart
-                                                ) {
-                                                    Text(
-                                                        text = cell.text,
-                                                        fontSize = tableFontSp,
-                                                        lineHeight = tableFontSp * 1.15f,
-                                                        color = cell.textColor,
-                                                        fontWeight = if (cell.bold || rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                                        textAlign = cellAlign,
-                                                        softWrap = true,
-                                                        overflow = TextOverflow.Clip,
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if (el.tableRows.isNotEmpty()) {
-                                val tableFontSp = with(density) { (10f * ptToDp).coerceAtLeast(4.5f).dp.toSp() }
-                                Column(modifier = Modifier.fillMaxSize().border(0.6.dp, Color(0xFF94A3B8))) {
-                                    el.tableRows.forEachIndexed { rIdx, row ->
-                                        Row(modifier = Modifier.fillMaxWidth().background(if (rIdx == 0) Color(0xFFF1F5F9) else Color.White)) {
-                                            row.forEach { cell ->
-                                                Text(
-                                                    text = cell,
-                                                    fontSize = tableFontSp,
-                                                    lineHeight = tableFontSp * 1.2f,
-                                                    color = InkDark,
-                                                    softWrap = true,
-                                                    overflow = TextOverflow.Clip,
-                                                    modifier = Modifier.weight(1f).border(0.4.dp, Color(0xFFCBD5E1)).padding(1.5.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xAA0F172A),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                ) {
-                    Text("$displayIndex/$totalSlides", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                }
+                Text("$displayIndex/$totalSlides", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
     }
