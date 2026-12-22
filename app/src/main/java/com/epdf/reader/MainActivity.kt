@@ -1330,7 +1330,7 @@ Box(
 modifier = Modifier
 .fillMaxSize()
 .padding(padding)
-.background(Color(0xFF1E293B))
+.background(Color(0xFFEEF0F4))
 ) {
 if (isCopied && errorMsg == null) {
 AndroidView(
@@ -1342,8 +1342,8 @@ val assetLoader = WebViewAssetLoader.Builder()
 .addPathHandler("/pptx/", WebViewAssetLoader.InternalStoragePathHandler(ctx, pptxDir))
 .build()
 
-WebView(ctx).apply {
-setBackgroundColor(android.graphics.Color.parseColor("#1E293B"))
+WebView(ctx).apply { layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+setBackgroundColor(android.graphics.Color.parseColor("#EEF0F4"))
 settings.apply {
 builtInZoomControls = true
 displayZoomControls = false
@@ -1360,11 +1360,11 @@ webViewClient = object : WebViewClient() {
 override fun shouldInterceptRequest(
 view: WebView,
 request: WebResourceRequest
-): WebResourceResponse? {
+): WebResourceResponse? { val scheme = request.url.scheme?.lowercase() ?: ""; if (scheme != "http" && scheme != "https") return null
 if (request.url.host != WebViewAssetLoader.DEFAULT_DOMAIN) {
 return WebResourceResponse(
 "text/plain",
-"utf-8",
+"utf-8", 403, "Forbidden", emptyMap(),
 ByteArrayInputStream(ByteArray(0))
 )
 }
@@ -1378,10 +1378,10 @@ path.endsWith(".pptx") -> {
 resp.mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 }
 }
-return resp
+val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) "application/javascript" else if (path.endsWith(".html")) "text/html" else if (path.endsWith(".css")) "text/css" else if (path.endsWith(".pptx")) "application/vnd.openxmlformats-officedocument.presentationml.presentation" else (resp.mimeType ?: "application/octet-stream"); val headers = HashMap(resp.responseHeaders ?: emptyMap()); headers["Access-Control-Allow-Origin"] = "*"; return WebResourceResponse(mime, resp.encoding ?: "utf-8", 200, "OK", headers, resp.data)
 }
 }
-webChromeClient = object : WebChromeClient() {
+webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean { val msg = consoleMessage?.message() ?: return false; if (msg.startsWith("EPDF_SLIDE:")) { val parts = msg.removePrefix("EPDF_SLIDE:").split("/"); val cur = parts.getOrNull(0)?.trim()?.toIntOrNull(); val tot = parts.getOrNull(1)?.trim()?.toIntOrNull(); if (cur != null) currentSlide = cur; if (tot != null) totalSlides = tot; isLoading = false } else if (msg.startsWith("EPDF_ERR:")) { isLoading = false }; return false }
 override fun onReceivedTitle(view: WebView?, title: String?) {
 super.onReceivedTitle(view, title)
 val t = title ?: return
@@ -1411,11 +1411,11 @@ webView.destroy()
 )
 }
 
-if (isLoading && errorMsg == null) {
+if (!isCopied && errorMsg == null) {
 Box(
 modifier = Modifier
 .fillMaxSize()
-.background(Color(0xFF1E293B)),
+.background(Color(0xFFEEF0F4)),
 contentAlignment = Alignment.Center
 ) {
 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1423,7 +1423,7 @@ CircularProgressIndicator(color = Color(0xFFD97706))
 Spacer(modifier = Modifier.height(12.dp))
 Text(
 text = "Sunum hazırlanıyor...",
-color = Color.White,
+color = Color(0xFF1A1C1E),
 fontSize = 14.sp
 )
 }
