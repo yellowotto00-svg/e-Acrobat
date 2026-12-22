@@ -126,6 +126,7 @@
     const statusEl = document.getElementById('status');
     const container = document.getElementById('pptx-container');
     const params = new URLSearchParams(window.location.search);
+    const hasLegacyMedia = params.get('legacy') === '1';
     const videoSlideSet = new Set(
       (params.get('vs') || '')
         .split(',')
@@ -147,6 +148,160 @@
     let lastReportedSlide = -1;
     let observer = null;
     let domObserver = null;
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const existing = document.querySelector(`script[src="${src}"]`);
+        if (existing) {
+          resolve();
+          return;
+        }
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error('Script yüklenemedi: ' + src));
+        document.head.appendChild(s);
+      });
+    }
+
+    function bytesContainPdfHeader(bytes) {
+      const needle = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+      for (let i = 0; i <= bytes.length - needle.length; i++) {
+        let match = true;
+        for (let j = 0; j < needle.length; j++) {
+          if (bytes[i + j] !== needle[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return true;
+      }
+      return false;
+    }
+
+    function canvasToPngBuffer(canvas) {
+      return new Promise((resolve, reject) => {
+        canvas.toBlob(async (blob) => {
+          if (!blob) {
+            reject(new Error('PNG blob oluşturulamadı'));
+            return;
+          }
+          resolve(await blob.arrayBuffer());
+        }, 'image/png');
+      });
+    }
+
+    async function upgradeLegacyMedia(buffer) {
+      try {
+        await loadScript('./vendor/jszip.min.js');
+        await loadScript('./vendor/UTIF.js');
+        const wmfMod = await import('./vendor/wmf-emf-renderer.mjs');
+        const renderToSvg = wmfMod.renderToSvg || (wmfMod.default && wmfMod.default.renderToSvg);
+        if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') {
+          return buffer;
+        }
+
+        const zip = await window.JSZip.loadAsync(buffer);
+        const replacements = new Map();
+        const mediaPaths = Object.keys(zip.files).filter((p) => {
+          const entry = zip.files[p];
+          if (!entry || entry.dir) return false;
+          const lower = p.toLowerCase();
+          return (
+            lower.startsWith('ppt/media/') &&
+            (lower.endsWith('.wmf') ||
+              lower.endsWith('.emf') ||
+              lower.endsWith('.tif') ||
+              lower.endsWith('.tiff'))
+          );
+        });
+
+        for (const path of mediaPaths) {
+          const fileName = path.split('/').pop();
+          const dotIdx = fileName.lastIndexOf('.');
+          const base = dotIdx >= 0 ? fileName.slice(0, dotIdx) : fileName;
+          const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : '';
+
+          if ((ext === '.wmf' || ext === '.emf') && typeof renderToSvg === 'function') {
+            const bytes = await zip.files[path].async('uint8array');
+            if (ext === '.emf' && bytesContainPdfHeader(bytes)) {
+              continue;
+            }
+            const rendered = renderToSvg(bytes, { viewWidth: 1024, viewHeight: 768 });
+            const svgText = typeof rendered === 'string' ? rendered : (rendered && rendered.svg);
+            if (svgText && typeof svgText === 'string') {
+              const newFileName = base + '.svg';
+              zip.file('ppt/media/' + newFileName, svgText);
+              replacements.set(fileName, newFileName);
+            }
+          } else if ((ext === '.tif' || ext === '.tiff') && window.UTIF) {
+            const ab = await zip.files[path].async('arraybuffer');
+            const ifds = window.UTIF.decode(ab);
+            if (!ifds || !ifds.length) continue;
+            const ifd = ifds[0];
+            window.UTIF.decodeImage(ab, ifd);
+            const rgba = window.UTIF.toRGBA8(ifd);
+            const w = ifd.width || ifd.t256?.[0] || 0;
+            const h = ifd.height || ifd.t257?.[0] || 0;
+            if (!w || !h || !rgba) continue;
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) continue;
+            const imgData = new ImageData(new Uint8ClampedArray(rgba), w, h);
+            ctx.putImageData(imgData, 0, 0);
+            const pngBuf = await canvasToPngBuffer(canvas);
+            const newFileName = base + '.png';
+            zip.file('ppt/media/' + newFileName, pngBuf);
+            replacements.set(fileName, newFileName);
+          }
+        }
+
+        if (replacements.size === 0) {
+          return buffer;
+        }
+
+        const relsPaths = Object.keys(zip.files).filter((p) => {
+          const entry = zip.files[p];
+          return entry && !entry.dir && p.toLowerCase().endsWith('.rels');
+        });
+        for (const relsPath of relsPaths) {
+          let xml = await zip.files[relsPath].async('string');
+          let changed = false;
+          for (const [oldName, newName] of replacements.entries()) {
+            if (xml.includes(oldName)) {
+              xml = xml.split(oldName).join(newName);
+              changed = true;
+            }
+          }
+          if (changed) {
+            zip.file(relsPath, xml);
+          }
+        }
+
+        const ctFile = zip.files['[Content_Types].xml'];
+        if (ctFile) {
+          let ctXml = await ctFile.async('string');
+          let additions = '';
+          if (!/Extension="svg"/i.test(ctXml)) {
+            additions += '<Default Extension="svg" ContentType="image/svg+xml"/>';
+          }
+          if (!/Extension="png"/i.test(ctXml)) {
+            additions += '<Default Extension="png" ContentType="image/png"/>';
+          }
+          if (additions && ctXml.includes('</Types>')) {
+            ctXml = ctXml.replace('</Types>', additions + '</Types>');
+            zip.file('[Content_Types].xml', ctXml);
+          }
+        }
+
+        return await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+      } catch (_) {
+        return buffer;
+      }
+    }
 
     function getSlideElements() {
       let els = container.querySelectorAll('[data-slide-index]');
@@ -259,7 +414,10 @@
         if (!resp.ok) {
           throw new Error('Sunum dosyası okunamadı (HTTP ' + resp.status + ')');
         }
-        const buffer = await resp.arrayBuffer();
+        let buffer = await resp.arrayBuffer();
+        if (hasLegacyMedia) {
+          buffer = await upgradeLegacyMedia(buffer);
+        }
 
         statusEl.textContent = 'Slaytlar çiziliyor...';
         const opts = {
