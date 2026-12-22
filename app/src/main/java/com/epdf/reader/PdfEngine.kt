@@ -159,21 +159,22 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                 }
             }
             val loaded = runCatching {
-                if (file.length() < 96L * 1024L * 1024L) {
-                    PDDocument.load(file, MemoryUsageSetting.setupMixed(96L * 1024L * 1024L))
-                } else {
-                    PDDocument.load(file, MemoryUsageSetting.setupMixed(64L * 1024L * 1024L))
-                }
+                // OOM-safe fallback: mixed(32MB) then tempFileOnly
+                    PDDocument.load(file, MemoryUsageSetting.setupMixed(32L * 1024L * 1024L))
+                }.getOrElse { runCatching {
+                    PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+                }.getOrNull()
             }
-            if (loaded.isSuccess) {
-                pdfBoxDoc = loaded.getOrNull()
+            if (loaded != null) {
+                pdfBoxDoc = loaded
             } else {
                 pdfBoxFailed = true
             }
         }
         return pdfBoxDoc
     }
-
+    suspend fun warmUpPdfBox() { withContext(Dispatchers.IO) { textMutex.withLock { ensurePdfBoxDoc() } } }
+    
     suspend fun getPageWords(pageIndex: Int): List<PdfWordBox> {
         if (pageIndex !in 0 until pageCount) return emptyList()
         wordCache.get(pageIndex)?.let { return it }
@@ -256,7 +257,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
         }
 
         val normalizedQuery = normTr(query)
-        if (normalizedQuery.length < 2) return emptyList()
+        if (normalizedQuery.isEmpty()) return emptyList()
         val tokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
