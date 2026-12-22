@@ -56,6 +56,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    implementation("io.legere:pdfiumandroid:2.0.3")
+    implementation("io.legere:pdfiumandroid:1.0.33")
     implementation("net.sourceforge.jexcelapi:jxl:2.6.12") { exclude(group = "log4j", module = "log4j") }
 }
