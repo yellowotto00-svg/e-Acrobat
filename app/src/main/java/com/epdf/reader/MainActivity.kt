@@ -998,7 +998,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
     var engine by remember(file.absolutePath) { mutableStateOf<PdfEngine?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-   var readingMode by remember { mutableIntStateOf(0) }
+   var readingMode by remember { mutableIntStateOf(0) }; var acrobatViewRef by remember { mutableStateOf<AcrobatPdfView?>(null) }; var selectedText by remember { mutableStateOf("") }; var currentPage by remember { mutableIntStateOf(1) }
 var showSearchBar by remember { mutableStateOf(false) }
 var searchQuery by remember { mutableStateOf("") }
 var isSearching by remember { mutableStateOf(false) }; var searchProgress by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current
@@ -1052,7 +1052,7 @@ val eyeCareMatrix = remember { ColorMatrix(floatArrayOf(0.98f, 0f, 0f, 0f, 0f, 0
         }
     }
 
-    val currentPage by remember { derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, maxOf(1, pageCount)) } }
+    // currentPage tracked by AcrobatPdfView
     val invertMatrix = remember {
         ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
     }
@@ -1076,12 +1076,12 @@ return@LaunchedEffect
 }
 isSearching = true
 delay(260)
-searchHits = emptyList(); activeHitIdx = -1; searchProgress = "0/$pageCount"; val collected = mutableListOf<PdfEngine.SearchHit>(); val hits = eng.searchPages(searchQuery, startPageIndex = (currentPage - 1).coerceAtLeast(0), onProgress = { s, t -> scope.launch(Dispatchers.Main) { searchProgress = "$s/$t" } }, onHitFound = { hit -> collected.add(hit); val snapshot = collected.toList(); scope.launch(Dispatchers.Main) { searchHits = snapshot; if (activeHitIdx < 0) { activeHitIdx = 0; listState.scrollToItem(hit.pageIndex) } } })
+searchHits = emptyList(); activeHitIdx = -1; searchProgress = "0/$pageCount"; val collected = mutableListOf<PdfEngine.SearchHit>(); val hits = eng.searchPages(searchQuery, startPageIndex = (currentPage - 1).coerceAtLeast(0), onProgress = { s, t -> scope.launch(Dispatchers.Main) { searchProgress = "$s/$t" } }, onHitFound = { hit -> collected.add(hit); val snapshot = collected.toList(); scope.launch(Dispatchers.Main) { searchHits = snapshot; if (activeHitIdx < 0) { activeHitIdx = 0; acrobatViewRef?.jumpToPage(hit.pageIndex, hit.boxes.firstOrNull()?.yFrac ?: 0f) } } })
 searchHits = hits
 isSearching = false
 if (hits.isNotEmpty()) {
 activeHitIdx = 0
-listState.scrollToItem(hits[0].pageIndex)
+acrobatViewRef?.jumpToPage(hits[0].pageIndex, hits[0].boxes.firstOrNull()?.yFrac ?: 0f)
 } else {
 activeHitIdx = -1
 }
@@ -1123,10 +1123,10 @@ val activeHitBoxes = if (activeHitIdx in searchHits.indices) searchHits[activeHi
 if (showSearchBar) {
 Surface(color = Color.White, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, placeholder = { Text("PDF içinde ara...") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide(); if (searchHits.isNotEmpty()) { val targetIdx = if (activeHitIdx in searchHits.indices) activeHitIdx else 0; activeHitIdx = targetIdx; scope.launch { listState.scrollToItem(searchHits[targetIdx].pageIndex) } } }), modifier = Modifier.weight(1f))
+OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, placeholder = { Text("PDF içinde ara...") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide(); if (searchHits.isNotEmpty()) { val targetIdx = if (activeHitIdx in searchHits.indices) activeHitIdx else 0; activeHitIdx = targetIdx; acrobatViewRef?.jumpToPage(searchHits[targetIdx].pageIndex, searchHits[targetIdx].boxes.firstOrNull()?.yFrac ?: 0f) } }), modifier = Modifier.weight(1f))
 if (isSearching) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = BrandTeal) }; if (isSearching && searchHits.isEmpty()) { Text(searchProgress.ifEmpty { "..." }, style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) } else if (searchHits.isNotEmpty()) { Text("${activeHitIdx + 1}/${searchHits.size}", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) } else if (searchQuery.trim().length >= 2) { Text("Sonuç yok", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) }
-IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val prev = if (activeHitIdx <= 0) searchHits.lastIndex else activeHitIdx - 1; activeHitIdx = prev; scope.launch { listState.scrollToItem(searchHits[prev].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }
-IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val next = if (activeHitIdx >= searchHits.lastIndex) 0 else activeHitIdx + 1; activeHitIdx = next; scope.launch { listState.scrollToItem(searchHits[next].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
+IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val prev = if (activeHitIdx <= 0) searchHits.lastIndex else activeHitIdx - 1; activeHitIdx = prev; acrobatViewRef?.jumpToPage(searchHits[prev].pageIndex, searchHits[prev].boxes.firstOrNull()?.yFrac ?: 0f) } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }
+IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val next = if (activeHitIdx >= searchHits.lastIndex) 0 else activeHitIdx + 1; activeHitIdx = next; acrobatViewRef?.jumpToPage(searchHits[next].pageIndex, searchHits[next].boxes.firstOrNull()?.yFrac ?: 0f) } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
 IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emptyList(); activeHitIdx = -1; isSearching = false }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
 }
 }
@@ -1142,90 +1142,20 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                 .fillMaxSize()
                 .padding(padding)
                 .background(when (readingMode) { 1 -> Color(0xFFECE6D6); 2 -> Color(0xFF0F172A); else -> Color(0xFFE2E8F0) })
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        do {
-                            val event = awaitPointerEvent()
-                            val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount >= 2) {
-                                val newScale = (scale * event.calculateZoom()).coerceIn(1f, 8.0f)
-                                val pan = event.calculatePan()
-                                scale = newScale
-                                if (newScale > 1.02f) {
-                                    val maxX = screenWidthPx * (newScale - 1f) * 0.55f
-                                    val maxY = screenHeightPx * (newScale - 1f) * 0.45f
-                                    offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                                    offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
-                                } else { offsetX = 0f; offsetY = 0f }
-                                event.changes.forEach { it.consume() }
-                            } else if (pressedCount == 1 && scale > 1.05f && selPageIdx < 0) {
-                                val pan = event.calculatePan()
-                                val maxX = screenWidthPx * (scale - 1f) * 0.55f
-                                val maxY = screenHeightPx * (scale - 1f) * 0.45f
-                                if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f && kotlin.math.abs(pan.x) > 4f) {
-                                offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                                // vertical pan flows to LazyColumn
-                                // consume pan movement
-                                    event.changes.forEach { it.consume() }
-                                }
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
-                }
+                /* AcrobatPdfView handles gestures */
         ) {
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
                 engine == null || pageCount == 0 -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 else -> {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 120.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
-                    ) {
-                        items(count = pageCount, key = { it }) { pageIndex ->
-                            PdfPageCard(
-                                engine = engine!!,
-                                pageIndex = pageIndex,
-                                zoomScale = scale, zoomOffsetX = offsetX, zoomOffsetY = offsetY, screenWidthPx = screenWidthPx.toFloat(), screenHeightPx = screenHeightPx.toFloat(), isCurrentPage = (pageIndex == currentPage - 1), isScrolling = listState.isScrollInProgress, readingMode = readingMode, searchHighlightBoxes = searchBoxesByPage[pageIndex].orEmpty(), activeSearchBoxes = if (activeHitPage == pageIndex) activeHitBoxes else emptyList(), isHdZoom = (scale > 1.15f && kotlin.math.abs(pageIndex - (currentPage - 1)) <= 1),
-                                colorFilter = when (readingMode) { 1 -> ColorFilter.colorMatrix(eyeCareMatrix); 2 -> ColorFilter.colorMatrix(invertMatrix); else -> null },
-                                isSelectionPage = (selPageIdx == pageIndex),
-                                selWords = if (selPageIdx == pageIndex) selWords else emptyList(),
-                                selStart = selStart,
-                                selEnd = selEnd,
-                                onLongPressWord = { nx, ny ->
-                                    scope.launch {
-                                        val words = engine?.getPageWords(pageIndex).orEmpty()
-                                        if (words.isNotEmpty()) {
-                                            val idx = findNearestWordIndex(words, nx, ny)
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            selPageIdx = pageIndex
-                                            selWords = words
-                                            selStart = idx
-                                            selEnd = idx
-                                        } else {
-                                            Toast.makeText(ctx, "Bu sayfada seçilebilir metin yok (görsel sayfa olabilir)", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                onUpdateSelection = { s, e -> selStart = s; selEnd = e },
-                                onClearSelection = { clearSelection() },
-                                onDoubleTapZoom = {
-                                    if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.3f }
-                                }
-                            )
-                        }
-                    }
-
-                    FastScrollbar(listState = listState, itemCount = pageCount, labelPrefix = "Sayfa", modifier = Modifier.align(Alignment.CenterEnd))
+                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { c -> AcrobatPdfView(c).apply { onPageChanged = { currentPage = it }; onScaleChanged = { scale = it }; onSelectionChanged = { selectedText = it }; acrobatViewRef = this } }, update = { view -> val eng = engine; if (eng != null && view.tag !== eng) { view.tag = eng; view.bindEngine(eng) }; view.setReadingMode(readingMode); view.setSearchHighlights(searchBoxesByPage, activeHitPage, activeHitBoxes) }); if (pageCount > 1) { androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(28.dp).padding(vertical = 8.dp)) { val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f); val frac = ((currentPage - 1).toFloat() / (pageCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f); val density = LocalDensity.current; val thumbH = with(density) { 46.dp.toPx() }; val thumbW = with(density) { 6.dp.toPx() }; val travel = (maxH - thumbH).coerceAtLeast(1f); val thumbTop = (frac * travel).coerceIn(0f, travel); Canvas(modifier = Modifier.fillMaxSize().pointerInput(pageCount) { detectTapGestures { pos -> val targetIdx = ((pos.y / maxH) * (pageCount - 1)).toInt().coerceIn(0, pageCount - 1); acrobatViewRef?.jumpToPage(targetIdx, 0f) } }.pointerInput(pageCount) { detectVerticalDragGestures(onDragStart = { pos -> val targetIdx = ((pos.y / maxH).coerceIn(0f, 1f) * (pageCount - 1)).toInt().coerceIn(0, pageCount - 1); acrobatViewRef?.jumpToPage(targetIdx, 0f) }, onVerticalDrag = { change, _ -> change.consume(); val targetIdx = ((change.position.y / maxH).coerceIn(0f, 1f) * (pageCount - 1)).toInt().coerceIn(0, pageCount - 1); acrobatViewRef?.jumpToPage(targetIdx, 0f) }) }) { val left = size.width - thumbW - with(density) { 2.dp.toPx() }; drawRoundRect(color = BrandTeal, topLeft = Offset(left, thumbTop), size = Size(thumbW, thumbH), cornerRadius = androidx.compose.ui.geometry.CornerRadius(thumbW / 2f, thumbW / 2f)) } } }
 
                     Column(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (selPageIdx >= 0 && selStart >= 0 && selEnd >= 0 && selWords.isNotEmpty()) {
+                        if (selectedText.isNotBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = Color.White,
@@ -1237,27 +1167,27 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     TextButton(onClick = {
-                                        clipboard.setText(AnnotatedString(buildSelectedText()))
+                                        clipboard.setText(AnnotatedString(selectedText))
                                         Toast.makeText(ctx, "Metin kopyalandı", Toast.LENGTH_SHORT).show()
-                                        clearSelection()
+                                        acrobatViewRef?.clearSelection()
                                     }) {
                                         Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Metni kopyala", color = Color(0xFF2563EB), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     }
-                                    TextButton(onClick = { selStart = 0; selEnd = selWords.lastIndex }) {
+                                    TextButton(onClick = { acrobatViewRef?.selectAllOnSelectionPage() }) {
                                         Text("Tümünü seç", color = Color(0xFF1E293B), fontSize = 13.sp)
                                     }
                                     IconButton(onClick = {
                                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, buildSelectedText())
+                                            putExtra(Intent.EXTRA_TEXT, selectedText)
                                         }
                                         runCatching { ctx.startActivity(Intent.createChooser(shareIntent, "Metni paylaş")) }
                                     }) {
                                         Icon(Icons.Default.Share, contentDescription = "Paylaş", tint = Color(0xFF1E293B), modifier = Modifier.size(18.dp))
                                     }
-                                    IconButton(onClick = { clearSelection() }) {
+                                    IconButton(onClick = { acrobatViewRef?.clearSelection() }) {
                                         Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color(0xFF64748B), modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -1267,12 +1197,12 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Surface(shape = RoundedCornerShape(24.dp), color = Color(0xF2FFFFFF), shadowElevation = 4.dp) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { scale = (scale - 0.4f).coerceAtLeast(1f); if (scale <= 1.02f) { offsetX = 0f; offsetY = 0f } }, modifier = Modifier.size(38.dp)) {
+                                    IconButton(onClick = { acrobatViewRef?.setZoomByDelta(-0.5f) }, modifier = Modifier.size(38.dp)) {
                                         Icon(Icons.Default.Remove, contentDescription = "Küçült", tint = BrandTeal)
                                     }
                                     Text("${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable { scale = 1f; offsetX = 0f; offsetY = 0f }.padding(horizontal = 4.dp))
-                                    IconButton(onClick = { scale = (scale + 0.4f).coerceAtMost(8.0f) }, modifier = Modifier.size(38.dp)) {
+                                        modifier = Modifier.clickable { acrobatViewRef?.resetZoom() }.padding(horizontal = 4.dp))
+                                    IconButton(onClick = { acrobatViewRef?.setZoomByDelta(0.5f) }, modifier = Modifier.size(38.dp)) {
                                         Icon(Icons.Default.Add, contentDescription = "Büyüt", tint = BrandTeal)
                                     }
                                 }
@@ -1295,7 +1225,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
             text = { OutlinedTextField(value = input, onValueChange = { input = it.filter { c -> c.isDigit() } }, label = { Text("Sayfa (1 - $pageCount)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) },
             confirmButton = {
                 TextButton(onClick = {
-                    input.toIntOrNull()?.coerceIn(1, pageCount)?.let { t -> scope.launch { listState.scrollToItem(t - 1) } }
+                    input.toIntOrNull()?.coerceIn(1, pageCount)?.let { t -> acrobatViewRef?.jumpToPage(t - 1, 0f) }
                     showJumpDialog = false
                 }) { Text("Git") }
             },
@@ -1304,183 +1234,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
     }
 }
 
-@Composable
-private fun PdfPageCard(
-    engine: PdfEngine,
-    pageIndex: Int,
-    isHdZoom: Boolean, isScrolling: Boolean = false,
-zoomScale: Float = 1f, zoomOffsetX: Float = 0f, zoomOffsetY: Float = 0f, screenWidthPx: Float = 1080f, screenHeightPx: Float = 2400f, isCurrentPage: Boolean = false,
-readingMode: Int = 0,
-searchHighlightBoxes: List<PdfWordBox> = emptyList(),
-activeSearchBoxes: List<PdfWordBox> = emptyList(),
-    
-    colorFilter: ColorFilter?,
-    isSelectionPage: Boolean,
-    selWords: List<PdfWordBox>,
-    selStart: Int,
-    selEnd: Int,
-    onLongPressWord: (Float, Float) -> Unit,
-    onUpdateSelection: (Int, Int) -> Unit,
-    onClearSelection: () -> Unit,
-    onDoubleTapZoom: () -> Unit
-) {
-    var bitmap by remember(engine, pageIndex, isHdZoom) { mutableStateOf<Bitmap?>((if (isHdZoom) engine.getCachedHdPage(pageIndex) else engine.getCachedFastPage(pageIndex)) ?: engine.getCachedPreviewPage(pageIndex)) }; var tileBitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }; var tileRect by remember(pageIndex) { mutableStateOf<FloatArray?>(null) }; LaunchedEffect(pageIndex, zoomScale, zoomOffsetX, zoomOffsetY, isCurrentPage) { if (zoomScale > 1.75f && isCurrentPage) { delay(110); val sw = screenWidthPx.coerceAtLeast(1f); val sh = screenHeightPx.coerceAtLeast(1f); val visW = (1f / zoomScale).coerceIn(0.08f, 1f); val visH = (sh / (sw * zoomScale * engine.defaultAspectRatio.coerceAtLeast(0.5f))).coerceIn(0.08f, 1f); val padX = visW * 0.12f; val padY = visH * 0.12f; val cx = (0.5f - (zoomOffsetX / (sw * zoomScale))).coerceIn(0f, 1f); val cy = (0.5f - (zoomOffsetY / (sh * zoomScale))).coerceIn(0f, 1f); val leftFrac = (cx - visW * 0.5f - padX).coerceIn(0f, 0.92f); val topFrac = (cy - visH * 0.5f - padY).coerceIn(0f, 0.92f); val wFrac = (visW + padX * 2f).coerceIn(0.08f, 1f - leftFrac); val hFrac = (visH + padY * 2f).coerceIn(0.08f, 1f - topFrac); val tb = engine.renderZoomTile(pageIndex, 1280, 1600, leftFrac, topFrac, wFrac, hFrac); if (tb != null) { tileBitmap = tb; tileRect = floatArrayOf(leftFrac, topFrac, wFrac, hFrac) } } else { tileBitmap = null; tileRect = null } }
-    val latestWords by rememberUpdatedState(selWords)
-    val latestStart by rememberUpdatedState(selStart)
-    val latestEnd by rememberUpdatedState(selEnd)
-    val latestOnUpdate by rememberUpdatedState(onUpdateSelection)
-    val latestOnClear by rememberUpdatedState(onClearSelection)
-val safeScale = zoomScale.coerceAtLeast(1f)
-val latestZoomScale by rememberUpdatedState(safeScale)
-val latestIsSelPage by rememberUpdatedState(isSelectionPage)
-val haptic = LocalHapticFeedback.current
-    
-
-    LaunchedEffect(engine, pageIndex, isHdZoom, isScrolling) { val cached = (if (isHdZoom) engine.getCachedHdPage(pageIndex) else engine.getCachedFastPage(pageIndex)) ?: engine.getCachedPreviewPage(pageIndex); if (cached != null && bitmap == null) { bitmap = cached }; if (bitmap == null) { engine.renderPreview(pageIndex)?.let { bitmap = it } }; if (!isScrolling) { delay(55); engine.renderPage(pageIndex = pageIndex, targetWidthPx = if (isHdZoom) 3400 else 2160, highRes = isHdZoom)?.let { bitmap = it } } }
-
-    Card(
-        shape = RoundedCornerShape(6.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        if (bitmap == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(engine.getCachedAspectRatio(pageIndex))
-                    .background(Color.White),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(strokeWidth = 2.5.dp)
-            }
-        } else {
-            val baseModifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(pageIndex, engine) {
-                    detectTapGestures(
-                        onDoubleTap = { onDoubleTapZoom() },
-                        onLongPress = { pos ->
-                            onLongPressWord(
-                                (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
-                                (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            )
-                        },
-                        onTap = { if (latestIsSelPage) latestOnClear() }
-                    )
-                }
-            val dragModifier = if (isSelectionPage) {
-                baseModifier.pointerInput(pageIndex, engine) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val words = latestWords
-                        val sIdx = latestStart
-                        val eIdx = latestEnd
-                        if (words.isEmpty() || sIdx < 0 || eIdx < 0) return@awaitEachGesture
-                        val a = minOf(sIdx, eIdx).coerceIn(0, words.lastIndex)
-                        val b = maxOf(sIdx, eIdx).coerceIn(0, words.lastIndex)
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val h = size.height.toFloat().coerceAtLeast(1f)
-                        val sx = words[a].xFrac * w
-                        val sy = (words[a].yFrac + words[a].hFrac) * h + (12.dp / latestZoomScale).toPx()
-                        val ex = (words[b].xFrac + words[b].wFrac) * w
-                        val ey = (words[b].yFrac + words[b].hFrac) * h + (12.dp / latestZoomScale).toPx()
-                        val dsx = down.position.x - sx
-                        val dsy = down.position.y - sy
-                        val dex = down.position.x - ex
-                        val dey = down.position.y - ey
-                        val dStart = dsx * dsx + dsy * dsy
-                        val dEnd = dex * dex + dey * dey
-                        val touchR = (44.dp / latestZoomScale).toPx(); val maxDist = touchR * touchR
-                        val dragHandle = when {
-                            dStart <= maxDist && dStart <= dEnd -> 1
-                            dEnd <= maxDist -> 2
-                            else -> 0
-                        }
-                        if (dragHandle == 0) return@awaitEachGesture
-                        down.consume()
-                        do {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                            if (change != null && change.pressed) {
-                                change.consume()
-                                val pos = change.position
-                                val nx = (pos.x / w).coerceIn(0f, 1f)
-                                val ny = ((pos.y - (12.dp / latestZoomScale).toPx()) / h).coerceIn(0f, 1f)
-                                val hit = findNearestWordIndex(latestWords, nx, ny)
-                                if (hit >= 0) {
-                                    if (dragHandle == 1) {
-                                        if (hit != latestStart) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); latestOnUpdate(hit, latestEnd) }
-                                    } else {
-                                        if (hit != latestEnd) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); latestOnUpdate(latestStart, hit) }
-                                    }
-                                }
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
-                }
-            } else {
-                baseModifier
-            }
-
-            Box(modifier = dragModifier) {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = "Sayfa ${pageIndex + 1}",
-                    contentScale = ContentScale.FillWidth,
-                    colorFilter = colorFilter, filterQuality = FilterQuality.High,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val tb = tileBitmap; val tr = tileRect; if (tb != null && tr != null && zoomScale > 1.75f && isCurrentPage) { drawImage(image = tb.asImageBitmap(), dstOffset = IntOffset((tr[0] * size.width).toInt(), (tr[1] * size.height).toInt()), dstSize = IntSize((tr[2] * size.width).toInt().coerceAtLeast(1), (tr[3] * size.height).toInt().coerceAtLeast(1)), colorFilter = colorFilter, filterQuality = FilterQuality.High) }; for (b in searchHighlightBoxes) { drawRect(color = Color(0x66FACC15), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
-for (b in activeSearchBoxes) { drawRect(color = Color(0x99F59E0B), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
-                    if (isSelectionPage && selStart >= 0 && selEnd >= 0 && selWords.isNotEmpty()) {
-                        val a = minOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
-                        val b = maxOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
-                        for (i in a..b) {
-                            val w = selWords[i]
-                            drawRect(
-                                color = Color(0x5538BDF8),
-                                topLeft = Offset(w.xFrac * size.width, w.yFrac * size.height),
-                                size = Size(w.wFrac * size.width, w.hFrac * size.height)
-                            )
-                        }
-                        val handleColor = Color(0xFF2563EB)
-                        val dropRadius = (8.5.dp / safeScale).toPx()
-                        val dropTipOffset = (12.dp / safeScale).toPx()
-                        val stemWidth = (2.dp / safeScale).toPx()
-                        val outlineWidth = (1.5.dp / safeScale).toPx()
-
-                        fun drawTeardropHandle(x: Float, yTop: Float, yBottom: Float) {
-                            drawLine(color = handleColor, start = Offset(x, yTop), end = Offset(x, yBottom), strokeWidth = stemWidth)
-                            val tipY = yBottom
-                            val centerY = yBottom + dropTipOffset
-                            val path = Path().apply {
-                                moveTo(x, tipY)
-                                cubicTo(x + dropRadius * 0.9f, tipY + dropTipOffset * 0.45f, x + dropRadius, centerY - dropRadius * 0.25f, x + dropRadius, centerY)
-                                cubicTo(x + dropRadius, centerY + dropRadius * 0.58f, x + dropRadius * 0.55f, centerY + dropRadius, x, centerY + dropRadius)
-                                cubicTo(x - dropRadius * 0.55f, centerY + dropRadius, x - dropRadius, centerY + dropRadius * 0.58f, x - dropRadius, centerY)
-                                cubicTo(x - dropRadius, centerY - dropRadius * 0.25f, x - dropRadius * 0.9f, tipY + dropTipOffset * 0.45f, x, tipY)
-                                close()
-                            }
-                            drawPath(path = path, color = handleColor)
-                            drawPath(path = path, color = Color.White, style = Stroke(width = outlineWidth))
-                        }
-
-                        val sw = selWords[a]
-                        drawTeardropHandle(x = sw.xFrac * size.width, yTop = sw.yFrac * size.height, yBottom = (sw.yFrac + sw.hFrac) * size.height)
-                        val ew = selWords[b]
-                        drawTeardropHandle(x = (ew.xFrac + ew.wFrac) * size.width, yTop = ew.yFrac * size.height, yBottom = (ew.yFrac + ew.hFrac) * size.height)
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-
-@OptIn(ExperimentalMaterial3Api::class)
+/* PdfPageCard replaced by native AcrobatPdfView */ @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
     val scope = rememberCoroutineScope()
