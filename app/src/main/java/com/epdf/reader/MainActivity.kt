@@ -200,7 +200,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { kotlinx.coroutines.delay(800); runCatching { PDFBoxResourceLoader.init(applicationContext) } }
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { PDFBoxResourceLoader.init(applicationContext) } }
         captureIncomingIntent(intent)
         setContent {
             MaterialTheme(
@@ -1248,7 +1248,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var offsetY by remember { mutableFloatStateOf(0f) }
     var showJumpDialog by remember { mutableStateOf(false) }
 
-    val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(20) }
+    val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(35) }
 
     DisposableEffect(file.absolutePath) {
         if (!fileName.lowercase().endsWith(".pptx")) {
@@ -1383,7 +1383,7 @@ private fun PositionedSlideCard(
     var slide by remember(slideNum) { mutableStateOf(cache.get(slideNum)) }
     LaunchedEffect(slideNum) {
         if (slide == null) {
-            slide = withContext(Dispatchers.IO) {
+            delay(45); slide = withContext(Dispatchers.IO) {
                 cache.get(slideNum) ?: PptxCanvasEngine.loadSlide(zipFile, slideNum, slideW, slideH).also { cache.put(slideNum, it) }
             }
         }
@@ -1395,7 +1395,7 @@ private fun PositionedSlideCard(
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = s?.backgroundColor ?: Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier.fillMaxWidth().aspectRatio(s?.aspectRatio ?: fallbackRatio)
+        modifier = Modifier.fillMaxWidth().aspectRatio(fallbackRatio)
     ) {
         if (s == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1424,14 +1424,14 @@ private fun PositionedSlideCard(
 
                 s.backgroundBitmap?.let { bmp ->
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = remember(bmp) { bmp.asImageBitmap() },
                         contentDescription = null,
                         contentScale = ContentScale.FillBounds,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                s.elements.sortedBy { it.zOrder }.forEach { el ->
+                val sortedElements = remember(s) { s.elements.sortedBy { it.zOrder } }; sortedElements.forEach { el ->
                     val ex = cw * el.xFrac
                     val ey = ch * el.yFrac
                     val ew = (cw * el.wFrac).coerceAtLeast(1.dp)
@@ -1488,7 +1488,7 @@ private fun PositionedSlideCard(
                         ) {
                             el.bitmap?.let { bmp ->
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = remember(bmp) { bmp.asImageBitmap() },
                                     contentDescription = null,
                                     contentScale = ContentScale.FillBounds,
                                     modifier = Modifier.fillMaxSize()
