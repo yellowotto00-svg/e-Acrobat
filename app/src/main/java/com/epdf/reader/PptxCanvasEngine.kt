@@ -1190,7 +1190,7 @@ object PptxCanvasEngine {
                             custPts.add(px to py)
                         }
                         "chart" -> if (inGraphicFrame) {
-                            chartRId = p.getAttributeValue(relNs, "id")
+                            chartRId = p.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id")
                                 ?: (0 until p.attributeCount).firstOrNull { p.getAttributeName(it) == "id" }?.let { p.getAttributeValue(it) }
                         }
                             "prstGeom" -> if (inSpPr) {
@@ -1654,7 +1654,7 @@ object PptxCanvasEngine {
         val entry = zipFile.getEntry(norm) ?: return null
         return runCatching {
             val xml = zipFile.getInputStream(entry).bufferedReader().use { it.readText() }
-            val p = Xml.newPullParser().apply { setInput(StringReader(xml)) }
+            val p = Xml.newPullParser().apply { setInput(java.io.StringReader(xml)) }
             var chartType = "bar"
             var title = ""
             val categories = mutableListOf<String>()
@@ -2061,7 +2061,7 @@ object PptxCanvasEngine {
             val c = if (ch.code in 0xF000..0xF0FF) (ch.code - 0xF000).toChar() else ch
             val mapped = if (isWing) {
                 when (c) {
-                    'ü', '\u00FC' -> "✓"
+                    '\u00FC' -> "✓"
                     'þ', '\u00FE' -> "☑"
                     'û', '\u00FB' -> "✗"
                     'ý', '\u00FD' -> "☒"
