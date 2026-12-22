@@ -581,7 +581,7 @@ object ExcelEngine {
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=0.85, minimum-scale=0.35, maximum-scale=5.0, user-scalable=yes">
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -589,11 +589,11 @@ object ExcelEngine {
     padding: 0;
     background: #FFFFFF;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    color: #0F172A;
+    color: #0F172A; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   }
   .sheet-wrap {
     width: 100%;
-    overflow: auto;
+    overflow: visible;
   }
   table {
     border-collapse: collapse;
@@ -645,17 +645,17 @@ object ExcelEngine {
     user-select: none;
   }
   th, td {
-    border: 1px solid #94A3B8;
-    padding: 7px 14px;
-    font-size: 14px;
-    line-height: 1.35;
+    border: 0.75px solid #CBD5E1;
+    padding: 6px 11px;
+    font-size: 12.5px;
+    line-height: 1.35; font-variant-numeric: tabular-nums;
     vertical-align: middle;
   }
   td {
     cursor: cell;
   }
   td.excel-selected {
-    outline: 2px solid #16A34A;
+    outline: 2px solid #107C41;
     outline-offset: -2px;
     position: relative;
     z-index: 2;
@@ -671,7 +671,7 @@ object ExcelEngine {
         )
 
         for (c in 0 until sheet.colCount) {
-            val w = (sheet.colWidthsDp.getOrElse(c) { 110 }).coerceIn(105, 300)
+            val w = (sheet.colWidthsDp.getOrElse(c) { 110 }).coerceIn(78, 260)
             sb.append("<col style=\"min-width: ").append(w).append("px;\">\n")
         }
         sb.append("</colgroup>\n<thead>\n<tr><th class=\"corner\"></th>")
