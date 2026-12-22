@@ -127,6 +127,12 @@
           externalMedia: 'block',
           lazySlides: true,
           lazyMedia: true,
+          zipLimits: {
+            maxZipBytes: 1024 * 1024 * 1024,
+            maxEntryUncompressedBytes: 512 * 1024 * 1024,
+            maxTotalUncompressedBytes: 1024 * 1024 * 1024,
+            maxEntries: 50000,
+          },
           listOptions: {
             windowed: true,
             batchSize: 4,
@@ -134,9 +140,7 @@
             overscanViewport: 1.5,
           },
         };
-        if (mod.RECOMMENDED_ZIP_LIMITS) {
-          opts.zipLimits = mod.RECOMMENDED_ZIP_LIMITS;
-        }
+       
 
         viewer = await PptxViewer.open(buffer, container, opts);
         statusEl.style.display = 'none';
