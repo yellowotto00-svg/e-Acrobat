@@ -61,6 +61,10 @@ jobs:
           npm pack utif@3.1.0 --pack-destination /tmp/utif-pkg
           tar -xzf /tmp/utif-pkg/*.tgz -C /tmp/utif-pkg
           cp /tmp/utif-pkg/package/UTIF.js app/src/main/assets/pptx_viewer/vendor/UTIF.js
+          mkdir -p /tmp/pako-pkg
+          npm pack pako@2.1.0 --pack-destination /tmp/pako-pkg
+          tar -xzf /tmp/pako-pkg/*.tgz -C /tmp/pako-pkg
+          cp /tmp/pako-pkg/package/dist/pako.min.js app/src/main/assets/pptx_viewer/vendor/pako.min.js
           npm pack jszip@3.10.1 --pack-destination /tmp/jszip-pkg
           tar -xzf /tmp/jszip-pkg/*.tgz -C /tmp/jszip-pkg
           cp /tmp/jszip-pkg/package/dist/jszip.min.js app/src/main/assets/pptx_viewer/vendor/jszip.min.js
