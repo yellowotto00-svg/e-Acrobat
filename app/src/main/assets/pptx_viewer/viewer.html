@@ -12,35 +12,36 @@
       width: 100%;
       min-height: 100%;
       background: #EEF0F4;
+      color: #1A1C1E;
+      font-family: system-ui, -apple-system, Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
       overflow-x: hidden;
     }
+    #status {
+      padding: 48px 20px;
+      text-align: center;
+      font-size: 15px;
+      font-weight: 500;
+      color: #475569;
+    }
     #pptx-container {
       width: 100%;
-      padding: 12px 10px 84px 10px;
+      padding: 10px 8px 84px 8px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
     }
     #pptx-container > * {
       max-width: 100% !important;
     }
-    .pptx-slide-wrapper,
-    .pptx-list-item,
-    [data-slide-index] {
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
-      border-radius: 6px;
-      overflow: hidden;
-      background: #FFFFFF;
-    }
   </style>
 </head>
 <body>
+  <div id="status">Sunum hazırlanıyor...</div>
   <div id="pptx-container"></div>
   <script type="module">
-    import { PptxViewer, RECOMMENDED_ZIP_LIMITS } from './aiden0z-pptx-renderer.browser.es.js';
-
+    const statusEl = document.getElementById('status');
     const container = document.getElementById('pptx-container');
     let viewer = null;
     let totalSlides = 0;
@@ -83,11 +84,8 @@
       if (bestIdx > count) bestIdx = count;
 
       if (bestIdx !== lastReportedSlide) {
-        lastReportedSlide = bestIdx; document.title = 'SLIDE:' + bestIdx + '/' + count;
-        
-        if (window.AndroidBridge && window.AndroidBridge.onSlideChanged) {
-          window.AndroidBridge.onSlideChanged(bestIdx, count);
-        }
+        lastReportedSlide = bestIdx;
+        console.log('EPDF_SLIDE:' + bestIdx + '/' + count);
       }
     }
 
@@ -110,13 +108,22 @@
 
     async function loadDeck() {
       try {
+        statusEl.textContent = 'Sunum motoru yükleniyor...';
+        const mod = await import('./aiden0z-pptx-renderer.browser.es.js');
+        const PptxViewer = mod.PptxViewer || (mod.default && mod.default.PptxViewer) || mod.default;
+        if (!PptxViewer || typeof PptxViewer.open !== 'function') {
+          throw new Error('PPTX motoru başlatılamadı');
+        }
+
+        statusEl.textContent = 'Sunum dosyası okunuyor...';
         const resp = await fetch('/pptx/deck.pptx', { cache: 'no-store' });
         if (!resp.ok) {
           throw new Error('Sunum dosyası okunamadı (HTTP ' + resp.status + ')');
         }
         const buffer = await resp.arrayBuffer();
-        viewer = await PptxViewer.open(buffer, container, {
-          zipLimits: RECOMMENDED_ZIP_LIMITS,
+
+        statusEl.textContent = 'Slaytlar çiziliyor...';
+        const opts = {
           externalMedia: 'block',
           lazySlides: true,
           lazyMedia: true,
@@ -126,22 +133,27 @@
             initialSlides: 4,
             overscanViewport: 1.5,
           },
-        });
+        };
+        if (mod.RECOMMENDED_ZIP_LIMITS) {
+          opts.zipLimits = mod.RECOMMENDED_ZIP_LIMITS;
+        }
+
+        viewer = await PptxViewer.open(buffer, container, opts);
+        statusEl.style.display = 'none';
 
         totalSlides =
           (typeof viewer.slideCount === 'number' && viewer.slideCount > 0)
             ? viewer.slideCount
             : (typeof viewer.getSlideCount === 'function' ? viewer.getSlideCount() : getSlideElements().length);
-        document.title = 'SLIDE:1/' + (totalSlides || 1);
-        if (window.AndroidBridge && window.AndroidBridge.onLoaded) {
-          window.AndroidBridge.onLoaded(totalSlides || 1);
-        }
-        setTimeout(reportCurrentSlide, 150);
+
+        console.log('EPDF_SLIDE:1/' + (totalSlides || 1));
+        setTimeout(reportCurrentSlide, 200);
       } catch (err) {
-        const msg = (err && err.message) ? err.message : String(err); document.title = 'ERR:' + msg;
-        if (window.AndroidBridge && window.AndroidBridge.onError) {
-          window.AndroidBridge.onError(msg);
-        }
+        const msg = (err && err.message) ? err.message : String(err);
+        statusEl.style.display = 'block';
+        statusEl.style.color = '#B91C1C';
+        statusEl.textContent = 'Sunum açılamadı: ' + msg;
+        console.log('EPDF_ERR:' + msg);
       }
     }
 
