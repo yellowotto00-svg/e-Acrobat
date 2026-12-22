@@ -59,7 +59,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
     fun getCachedFastPage(pageIndex: Int): Bitmap? = fastCache.get(pageIndex)
     fun getCachedHdPage(pageIndex: Int): Bitmap? = hdCache.get(pageIndex)
     fun getCachedAspectRatio(pageIndex: Int): Float = ratioCache[pageIndex] ?: 0.707f
-        suspend fun loadAllPageAspectRatios(): FloatArray = withContext(Dispatchers.IO) { val ratios = FloatArray(pageCount) { defaultAspectRatio }; for (i in 0 until pageCount) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); val c = ratioCache[i]; if (c != null) { ratios[i] = c } else { val r = renderMutex.withLock { runCatching { renderer.openPage(i).use { p -> (p.width.toFloat() / maxOf(1, p.height).toFloat()).coerceIn(0.45f, 2.2f) } }.getOrNull() }; if (r != null) { ratioCache[i] = r; ratios[i] = r }; kotlinx.coroutines.yield() } }; ratios }
+        suspend fun loadAllPageAspectRatios(): FloatArray = withContext(Dispatchers.IO) { val ratios = FloatArray(pageCount) { defaultAspectRatio }; for (i in 0 until pageCount) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); if (i >= 12 && pdfBoxDoc == null && !pdfBoxFailed) { kotlinx.coroutines.delay(50) }; val c = ratioCache[i]; if (c != null) { ratios[i] = c } else { val r = renderMutex.withLock { runCatching { renderer.openPage(i).use { p -> (p.width.toFloat() / maxOf(1, p.height).toFloat()).coerceIn(0.45f, 2.2f) } }.getOrNull() }; if (r != null) { ratioCache[i] = r; ratios[i] = r }; kotlinx.coroutines.yield() } }; ratios }
             suspend fun renderViewportOverlay(pageIndices: List<Int>, pageTopsPx: FloatArray, pageHeightsPx: FloatArray, pageWidthPx: Float, scrollX: Float, scrollY: Float, viewW: Int, viewH: Int): Bitmap? { if (viewW <= 0 || viewH <= 0 || pageIndices.isEmpty()) return null; return withContext(Dispatchers.IO) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); renderMutex.withLock { kotlinx.coroutines.currentCoroutineContext().ensureActive(); runCatching { val bmp = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888); bmp.eraseColor(AndroidColor.TRANSPARENT); for (i in pageIndices) { if (i !in 0 until pageCount) continue; val top = pageTopsPx[i] - scrollY; val h = pageHeightsPx[i]; if (top + h < 0f || top > viewH.toFloat()) continue; renderer.openPage(i).use { page -> val matrix = android.graphics.Matrix().apply { postScale(pageWidthPx / maxOf(1, page.width), h / maxOf(1, page.height)); postTranslate(-scrollX, top) }; page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) } }; bmp }.getOrNull() } } } 
             
     suspend fun renderPreview(pageIndex: Int): Bitmap? {
@@ -232,18 +232,23 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
     ): List<SearchHit> {
         val trLocale = Locale("tr")
         fun normTr(s: String): String {
-            val lowered = s.lowercase(trLocale)
-            val sb = StringBuilder(lowered.length)
+            val decomposed = java.text.Normalizer.normalize(
+                s.replace("\u00AD", "").replace("-\n", "").replace("-\r\n", ""),
+                java.text.Normalizer.Form.NFKD
+            )
+            val sb = StringBuilder(decomposed.length)
             var prevSpace = false
-            for (ch in lowered) {
-                val mapped = when (ch) {
+            for (ch in decomposed) {
+                if (Character.getType(ch) == Character.NON_SPACING_MARK.toInt()) continue
+                val lowered = ch.lowercaseChar()
+                val mapped = when (lowered) {
                     'ı', 'i', 'İ', 'I' -> 'i'
-                    'ç', 'Ç' -> 'c'
-                    'ğ', 'Ğ' -> 'g'
-                    'ö', 'Ö' -> 'o'
-                    'ş', 'Ş' -> 's'
-                    'ü', 'Ü' -> 'u'
-                    else -> ch
+                    'ç' -> 'c'
+                    'ğ' -> 'g'
+                    'ö' -> 'o'
+                    'ş' -> 's'
+                    'ü' -> 'u'
+                    else -> lowered
                 }
                 if (mapped.isLetterOrDigit()) {
                     sb.append(mapped)
@@ -266,7 +271,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
             val start = startPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             val order = (start until pageCount).toList() + (0 until start).toList()
             val fastStripper = PDFTextStripper().apply {
-                sortByPosition = false
+                sortByPosition = true
             }
             var scanned = 0
 
