@@ -160,10 +160,10 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
             }
             val loaded = runCatching {
                 // OOM-safe fallback: mixed(32MB) then tempFileOnly
-                    PDDocument.load(file, MemoryUsageSetting.setupMixed(32L * 1024L * 1024L))
-                }.getOrElse { runCatching {
+              PDDocument.load(file)
+                }.getOrElse { runCatching { PDDocument.load(file, MemoryUsageSetting.setupMixed(32L * 1024L * 1024L)) }.getOrElse { runCatching {
                     PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
-                }.getOrNull()
+                }.getOrNull() }
             }
             if (loaded != null) {
                 pdfBoxDoc = loaded
@@ -400,29 +400,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
         stripper.endPage = targetPage
         stripper.getText(doc)
 
-        if (result.size >= 12) {
-            val left = result.filter { it.xFrac + it.wFrac <= 0.515f }
-            val right = result.filter { it.xFrac >= 0.485f }
-            val crossing = result.count { it.xFrac + it.wFrac > 0.515f && it.xFrac < 0.485f }
-            if (left.size >= 5 && right.size >= 5 && (crossing.toFloat() / result.size) < 0.18f) {
-                val middle = result.filter { it.xFrac + it.wFrac > 0.515f && it.xFrac < 0.485f }
-                fun sortColumn(words: List<PdfWordBox>): List<PdfWordBox> =
-                    words.sortedWith(compareBy<PdfWordBox> { it.yFrac }.thenBy { it.xFrac })
-
-                val ordered = sortColumn(left) + sortColumn(right) + sortColumn(middle)
-                val reindexed = mutableListOf<PdfWordBox>()
-                var lineIdx = 0
-                var prevY = Float.NaN
-                for (w in ordered) {
-                    if (!prevY.isNaN() && kotlin.math.abs(w.yFrac - prevY) > 0.012f) {
-                        lineIdx++
-                    }
-                    reindexed.add(w.copy(lineIndex = lineIdx))
-                    prevY = w.yFrac
-                }
-                return reindexed
-            }
-        }
+      
 
         return result
     }
