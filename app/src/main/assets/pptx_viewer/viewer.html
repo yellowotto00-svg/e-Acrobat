@@ -266,10 +266,15 @@
           externalMedia: 'block',
           lazySlides: true,
           lazyMedia: true,
+          pdfjs: {
+            moduleUrl: new URL('./pdfjs/pdf.min.mjs', import.meta.url).href,
+            workerSrc: new URL('./pdfjs/pdf.worker.min.mjs', import.meta.url).href,
+            },
           zipLimits: {
             maxZipBytes: 1024 * 1024 * 1024,
             maxEntryUncompressedBytes: 512 * 1024 * 1024,
             maxTotalUncompressedBytes: 1024 * 1024 * 1024,
+            maxMediaBytes: 1024 * 1024 * 1024,
             maxEntries: 50000,
           },
           listOptions: {
