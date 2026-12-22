@@ -1263,18 +1263,18 @@ var isCopied by remember(file.absolutePath) { mutableStateOf(false) }
 var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
 var currentSlide by remember(file.absolutePath) { mutableStateOf(1) }
 var totalSlides by remember(file.absolutePath) { mutableStateOf(0) }
-var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }; var videoMap by remember(file.absolutePath) { mutableStateOf<Map<Int, String>>(emptyMap()) }; var activeVideoEntry by remember(file.absolutePath) { mutableStateOf<String?>(null) }; var extractedVideoFile by remember(activeVideoEntry) { mutableStateOf<File?>(null) }; var videoExtractError by remember(activeVideoEntry) { mutableStateOf<String?>(null) }
 
 LaunchedEffect(file.absolutePath) {
 isCopied = false
 isLoading = true
 currentSlide = 1
 totalSlides = 0
-errorMsg = null
+errorMsg = null; videoMap = emptyMap(); activeVideoEntry = null
 try {
 withContext(Dispatchers.IO) {
 if (!pptxDir.exists()) pptxDir.mkdirs()
-try { val mediaExts = listOf(".mov", ".mp4", ".m4v", ".avi", ".wmv", ".mkv", ".mpg", ".mpeg", ".webm", ".flv", ".wav", ".mp3", ".m4a", ".aac", ".wma"); val buf = ByteArray(65536); java.util.zip.ZipFile(file).use { zf -> java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(deckFile), 65536)).apply { setLevel(0) }.use { zos -> val entries = zf.entries(); while (entries.hasMoreElements()) { val entry = entries.nextElement(); val lower = entry.name.lowercase(); val isOversizedMedia = lower.startsWith("ppt/media/") && mediaExts.any { lower.endsWith(it) } && (entry.size > 2L * 1024L * 1024L || entry.compressedSize > 2L * 1024L * 1024L); zos.putNextEntry(java.util.zip.ZipEntry(entry.name)); if (!isOversizedMedia && !entry.isDirectory) { zf.getInputStream(entry).use { ins -> var n = ins.read(buf); while (n >= 0) { zos.write(buf, 0, n); n = ins.read(buf) } } }; zos.closeEntry() } } } } catch (e: Exception) { file.copyTo(deckFile, overwrite = true) }
+val foundVideos = mutableMapOf<Int, String>(); try { java.util.zip.ZipFile(file).use { zf -> val slideOrder = PptxCanvasEngine.readSlideOrder(zf); val vidRegex = Regex("Target=\"([^\"]*\.(?:mov|mp4|m4v|avi|wmv|mkv|mpg|mpeg|webm))\"", RegexOption.IGNORE_CASE); slideOrder.forEachIndexed { idx, slideFileNum -> val relsEntry = zf.getEntry("ppt/slides/_rels/slide${slideFileNum}.xml.rels"); if (relsEntry != null) { val relsXml = zf.getInputStream(relsEntry).bufferedReader().use { it.readText() }; val m = vidRegex.find(relsXml); if (m != null) { val rawTarget = m.groupValues[1]; val normalizedPath = if (rawTarget.startsWith("../media/")) "ppt/media/" + rawTarget.removePrefix("../media/") else if (rawTarget.startsWith("/")) rawTarget.removePrefix("/") else rawTarget; foundVideos[idx + 1] = normalizedPath } } } } } catch (_: Exception) {}; withContext(Dispatchers.Main) { videoMap = foundVideos }; val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}"; val keyFile = File(pptxDir, "deck.key"); if (!(deckFile.exists() && keyFile.exists() && runCatching { keyFile.readText() }.getOrNull() == cacheKey)) { try { val mediaExts = listOf(".mov", ".mp4", ".m4v", ".avi", ".wmv", ".mkv", ".mpg", ".mpeg", ".webm", ".flv", ".wav", ".mp3", ".m4a", ".aac", ".wma"); val buf = ByteArray(65536); java.util.zip.ZipFile(file).use { zf -> java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(deckFile), 65536)).apply { setLevel(0) }.use { zos -> val entries = zf.entries(); while (entries.hasMoreElements()) { val entry = entries.nextElement(); val lower = entry.name.lowercase(); val isOversizedMedia = lower.startsWith("ppt/media/") && mediaExts.any { lower.endsWith(it) } && (entry.size > 2L * 1024L * 1024L || entry.compressedSize > 2L * 1024L * 1024L); zos.putNextEntry(java.util.zip.ZipEntry(entry.name)); if (!isOversizedMedia && !entry.isDirectory) { zf.getInputStream(entry).use { ins -> var n = ins.read(buf); while (n >= 0) { zos.write(buf, 0, n); n = ins.read(buf) } } }; zos.closeEntry() } } }; keyFile.writeText(cacheKey) } catch (e: Exception) { file.copyTo(deckFile, overwrite = true); runCatching { keyFile.writeText(cacheKey) } } }
 }
 isCopied = true
 } catch (e: Exception) {
@@ -1286,7 +1286,7 @@ isLoading = false
 DisposableEffect(file.absolutePath) {
 onDispose {
 runCatching {
-if (deckFile.exists()) deckFile.delete()
+val vDir = File(context.cacheDir, "pptx_video_play"); if (vDir.exists()) vDir.deleteRecursively()
 }
 }
 }
@@ -1354,7 +1354,7 @@ allowFileAccess = false
 allowContentAccess = false
 domStorageEnabled = true
 javaScriptEnabled = true
-cacheMode = WebSettings.LOAD_NO_CACHE
+cacheMode = WebSettings.LOAD_DEFAULT
 }
 webViewClient = object : WebViewClient() {
 override fun shouldInterceptRequest(
@@ -1381,7 +1381,7 @@ resp.mimeType = "application/vnd.openxmlformats-officedocument.presentationml.pr
 val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) "application/javascript" else if (path.endsWith(".html")) "text/html" else if (path.endsWith(".css")) "text/css" else if (path.endsWith(".woff2")) "font/woff2" else if (path.endsWith(".pptx")) "application/vnd.openxmlformats-officedocument.presentationml.presentation" else (resp.mimeType ?: "application/octet-stream"); val headers = HashMap(resp.responseHeaders ?: emptyMap()); headers["Access-Control-Allow-Origin"] = "*"; return WebResourceResponse(mime, resp.encoding ?: "utf-8", 200, "OK", headers, resp.data)
 }
 }
-webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean { val msg = consoleMessage?.message() ?: return false; if (msg.startsWith("EPDF_SLIDE:")) { val parts = msg.removePrefix("EPDF_SLIDE:").split("/"); val cur = parts.getOrNull(0)?.trim()?.toIntOrNull(); val tot = parts.getOrNull(1)?.trim()?.toIntOrNull(); if (cur != null) currentSlide = cur; if (tot != null) totalSlides = tot; isLoading = false } else if (msg.startsWith("EPDF_ERR:")) { isLoading = false }; return false }
+webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean { val msg = consoleMessage?.message() ?: return false; if (msg.startsWith("EPDF_SLIDE:")) { val parts = msg.removePrefix("EPDF_SLIDE:").split("/"); val cur = parts.getOrNull(0)?.trim()?.toIntOrNull(); val tot = parts.getOrNull(1)?.trim()?.toIntOrNull(); if (cur != null) currentSlide = cur; if (tot != null) totalSlides = tot; isLoading = false } else if (msg.startsWith("EPDF_PLAY_VIDEO:")) { val sNum = msg.removePrefix("EPDF_PLAY_VIDEO:").trim().toIntOrNull(); if (sNum != null && videoMap.containsKey(sNum)) { activeVideoEntry = videoMap[sNum] } } else if (msg.startsWith("EPDF_ERR:")) { isLoading = false }; return false }
 override fun onReceivedTitle(view: WebView?, title: String?) {
 super.onReceivedTitle(view, title)
 val t = title ?: return
@@ -1401,7 +1401,7 @@ isLoading = false
 }
 }
 }
-loadUrl("https://" + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/pptx_viewer/viewer.html")
+val vsParam = videoMap.keys.sorted().joinToString(","); loadUrl("https://" + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/pptx_viewer/viewer.html?vs=" + vsParam)
 }
 },
 onRelease = { webView ->
@@ -1430,7 +1430,7 @@ fontSize = 14.sp
 }
 }
 
-errorMsg?.let { msg ->
+if (activeVideoEntry != null) { val entryPath = activeVideoEntry!!; LaunchedEffect(entryPath) { extractedVideoFile = null; videoExtractError = null; try { val outFile = withContext(Dispatchers.IO) { val vDir = File(context.cacheDir, "pptx_video_play"); if (!vDir.exists()) vDir.mkdirs(); val ext = entryPath.substringAfterLast('.', "mp4").lowercase(); val dest = File(vDir, "play." + ext); java.util.zip.ZipFile(file).use { zf -> val ze = zf.getEntry(entryPath) ?: throw Exception("Video bulunamadı: " + entryPath); zf.getInputStream(ze).use { ins -> java.io.FileOutputStream(dest).use { out -> ins.copyTo(out) } } }; dest }; extractedVideoFile = outFile } catch (e: Exception) { videoExtractError = e.localizedMessage ?: "Video çıkarılamadı." } }; DisposableEffect(entryPath) { onDispose { runCatching { val vDir = File(context.cacheDir, "pptx_video_play"); if (vDir.exists()) vDir.deleteRecursively() } } }; androidx.compose.ui.window.Dialog(onDismissRequest = { activeVideoEntry = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { Box(modifier = Modifier.fillMaxSize().background(Color.Black)) { val vFile = extractedVideoFile; val vErr = videoExtractError; if (vFile != null && vFile.exists()) { AndroidView(modifier = Modifier.fillMaxSize().align(Alignment.Center), factory = { ctx -> android.widget.VideoView(ctx).apply { val mc = android.widget.MediaController(ctx); mc.setAnchorView(this); setMediaController(mc); setVideoPath(vFile.absolutePath); setOnPreparedListener { start() } } }) } else if (vErr != null) { Text(text = vErr, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp)) } else { Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(color = Color.White); Spacer(modifier = Modifier.height(12.dp)); Text(text = "Video hazırlanıyor...", color = Color.White, fontSize = 14.sp) } }; IconButton(onClick = { activeVideoEntry = null }, modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)) { Icon(imageVector = Icons.Default.Close, contentDescription = "Kapat", tint = Color.White) } } } }; errorMsg?.let { msg ->
 Box(
 modifier = Modifier
 .fillMaxSize()
