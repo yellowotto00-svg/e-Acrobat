@@ -54,11 +54,12 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
     private var pdfBoxDoc: PDDocument? = null
     private var pdfBoxFailed = false
     private val wordCache = LruCache<Int, List<PdfWordBox>>(24)
-
+    private val ratioCache = java.util.concurrent.ConcurrentHashMap<Int, Float>()
     fun getCachedPreviewPage(pageIndex: Int): Bitmap? = previewCache.get(pageIndex)
     fun getCachedFastPage(pageIndex: Int): Bitmap? = fastCache.get(pageIndex)
     fun getCachedHdPage(pageIndex: Int): Bitmap? = hdCache.get(pageIndex)
-
+    fun getCachedAspectRatio(pageIndex: Int): Float = ratioCache[pageIndex] ?: 0.707f
+    
     suspend fun renderPreview(pageIndex: Int): Bitmap? {
         if (pageIndex !in 0 until pageCount) return null
         previewCache.get(pageIndex)?.let { return it }
@@ -72,6 +73,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                 previewCache.get(pageIndex)?.let { return@withLock it }
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
+                        ratioCache[pageIndex] = page.width.toFloat() / maxOf(1, page.height)
                         val ratio = page.height.toFloat() / maxOf(1, page.width)
                         val w = 560
                         val h = (w * ratio).toInt().coerceAtLeast(100)
@@ -99,8 +101,9 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                 cache.get(pageIndex)?.let { return@withLock it }
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
+                        ratioCache[pageIndex] = page.width.toFloat() / maxOf(1, page.height)
                         val ratio = page.height.toFloat() / maxOf(1, page.width)
-                        val w = targetWidthPx.coerceIn(1200, if (highRes) 3200 else 1800)
+                        val w = targetWidthPx.coerceIn(1200, if (highRes) 3400 else 2160)
                         val h = (w * ratio).toInt().coerceAtLeast(100)
                         val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         argb.eraseColor(AndroidColor.WHITE)
