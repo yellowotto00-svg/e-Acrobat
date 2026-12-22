@@ -1343,7 +1343,7 @@ val assetLoader = WebViewAssetLoader.Builder()
 .build()
 
 WebView(ctx).apply { layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
-setBackgroundColor(android.graphics.Color.parseColor("#EEF0F4"))
+setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null); setBackgroundColor(android.graphics.Color.parseColor("#EEF0F4"))
 settings.apply {
 builtInZoomControls = true
 displayZoomControls = false
@@ -1378,7 +1378,7 @@ path.endsWith(".pptx") -> {
 resp.mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 }
 }
-val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) "application/javascript" else if (path.endsWith(".html")) "text/html" else if (path.endsWith(".css")) "text/css" else if (path.endsWith(".pptx")) "application/vnd.openxmlformats-officedocument.presentationml.presentation" else (resp.mimeType ?: "application/octet-stream"); val headers = HashMap(resp.responseHeaders ?: emptyMap()); headers["Access-Control-Allow-Origin"] = "*"; return WebResourceResponse(mime, resp.encoding ?: "utf-8", 200, "OK", headers, resp.data)
+val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) "application/javascript" else if (path.endsWith(".html")) "text/html" else if (path.endsWith(".css")) "text/css" else if (path.endsWith(".woff2")) "font/woff2" else if (path.endsWith(".pptx")) "application/vnd.openxmlformats-officedocument.presentationml.presentation" else (resp.mimeType ?: "application/octet-stream"); val headers = HashMap(resp.responseHeaders ?: emptyMap()); headers["Access-Control-Allow-Origin"] = "*"; return WebResourceResponse(mime, resp.encoding ?: "utf-8", 200, "OK", headers, resp.data)
 }
 }
 webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean { val msg = consoleMessage?.message() ?: return false; if (msg.startsWith("EPDF_SLIDE:")) { val parts = msg.removePrefix("EPDF_SLIDE:").split("/"); val cur = parts.getOrNull(0)?.trim()?.toIntOrNull(); val tot = parts.getOrNull(1)?.trim()?.toIntOrNull(); if (cur != null) currentSlide = cur; if (tot != null) totalSlides = tot; isLoading = false } else if (msg.startsWith("EPDF_ERR:")) { isLoading = false }; return false }
