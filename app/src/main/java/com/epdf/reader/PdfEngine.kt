@@ -18,7 +18,7 @@ import java.io.Closeable
 import java.io.File
 import java.util.Locale
 
-class PdfEngine(val file: File) : Closeable {
+class PdfEngine(val file: File, private val appContext: android.content.Context? = null) : Closeable {
     private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer: PdfRenderer = PdfRenderer(pfd)
     private val renderMutex = Mutex()
@@ -35,6 +35,11 @@ class PdfEngine(val file: File) : Closeable {
         } else 0.707f
     }.getOrDefault(0.707f)
 
+    // 24 MB RAM cache holding fast low-res instant previews (560px wide)
+    private val previewCache = object : LruCache<Int, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
     // 96 MB RAM cache holding crisp ARGB_8888 pages simultaneously
     private val fastCache = object : LruCache<Int, Bitmap>(96 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
@@ -45,12 +50,41 @@ class PdfEngine(val file: File) : Closeable {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    // Lazy single persistent PDDocument opened ONLY when user long-presses or copies text
+    // Lazy single persistent PDDocument opened ONLY when user long-presses, searches, or copies text
     private var pdfBoxDoc: PDDocument? = null
+    private var pdfBoxFailed = false
     private val wordCache = LruCache<Int, List<PdfWordBox>>(24)
 
+    fun getCachedPreviewPage(pageIndex: Int): Bitmap? = previewCache.get(pageIndex)
     fun getCachedFastPage(pageIndex: Int): Bitmap? = fastCache.get(pageIndex)
     fun getCachedHdPage(pageIndex: Int): Bitmap? = hdCache.get(pageIndex)
+
+    suspend fun renderPreview(pageIndex: Int): Bitmap? {
+        if (pageIndex !in 0 until pageCount) return null
+        previewCache.get(pageIndex)?.let { return it }
+        fastCache.get(pageIndex)?.let { return it }
+
+        return withContext(Dispatchers.IO) {
+            previewCache.get(pageIndex)?.let { return@withContext it }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            renderMutex.withLock {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                previewCache.get(pageIndex)?.let { return@withLock it }
+                runCatching {
+                    renderer.openPage(pageIndex).use { page ->
+                        val ratio = page.height.toFloat() / maxOf(1, page.width)
+                        val w = 560
+                        val h = (w * ratio).toInt().coerceAtLeast(100)
+                        val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        argb.eraseColor(AndroidColor.WHITE)
+                        page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        previewCache.put(pageIndex, argb)
+                        argb
+                    }
+                }.getOrNull()
+            }
+        }
+    }
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int, highRes: Boolean = false): Bitmap? {
         if (pageIndex !in 0 until pageCount) return null
@@ -59,7 +93,9 @@ class PdfEngine(val file: File) : Closeable {
 
         return withContext(Dispatchers.IO) {
             cache.get(pageIndex)?.let { return@withContext it }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             renderMutex.withLock {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 cache.get(pageIndex)?.let { return@withLock it }
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
@@ -110,14 +146,25 @@ class PdfEngine(val file: File) : Closeable {
     }
 
     private fun ensurePdfBoxDoc(): PDDocument? {
+        if (pdfBoxFailed) return null
         if (pdfBoxDoc == null) {
-            pdfBoxDoc = runCatching {
+            if (appContext != null && !com.tom_roush.pdfbox.android.PDFBoxResourceLoader.isReady()) {
+                runCatching {
+                    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(appContext)
+                }
+            }
+            val loaded = runCatching {
                 if (file.length() < 40L * 1024L * 1024L) {
                     PDDocument.load(file)
                 } else {
                     PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
                 }
-            }.getOrNull()
+            }
+            if (loaded.isSuccess) {
+                pdfBoxDoc = loaded.getOrNull()
+            } else {
+                pdfBoxFailed = true
+            }
         }
         return pdfBoxDoc
     }
@@ -131,9 +178,14 @@ class PdfEngine(val file: File) : Closeable {
             textMutex.withLock {
                 wordCache.get(pageIndex)?.let { return@withLock it }
                 val doc = ensurePdfBoxDoc() ?: return@withLock emptyList()
-                val words = runCatching { extractWordsFromDoc(doc, pageIndex + 1) }.getOrDefault(emptyList())
-                wordCache.put(pageIndex, words)
-                words
+                val res = runCatching { extractWordsFromDoc(doc, pageIndex + 1) }
+                if (res.isSuccess) {
+                    val words = res.getOrDefault(emptyList())
+                    wordCache.put(pageIndex, words)
+                    words
+                } else {
+                    emptyList()
+                }
             }
         }
     }
@@ -207,7 +259,9 @@ class PdfEngine(val file: File) : Closeable {
             val hits = mutableListOf<SearchHit>()
             val start = startPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             val order = (start until pageCount).toList() + (0 until start).toList()
-            val fastStripper = PDFTextStripper()
+            val fastStripper = PDFTextStripper().apply {
+                sortByPosition = true
+            }
             var scanned = 0
 
             for (p in order) {
@@ -229,7 +283,10 @@ class PdfEngine(val file: File) : Closeable {
                     normTr(rawText)
                 }
 
-                val hasMatch = rawNorm.isNotEmpty() && tokens.all { rawNorm.contains(it) }
+                val hasMatch = rawNorm.isNotEmpty() && (
+                    rawNorm.contains(normalizedQuery) ||
+                        rawNorm.replace(" ", "").contains(normalizedQuery.replace(" ", ""))
+                )
                 if (hasMatch) {
                     val words = cachedWords ?: getPageWords(p)
                     val matched = mutableListOf<PdfWordBox>()
@@ -364,6 +421,7 @@ class PdfEngine(val file: File) : Closeable {
     }
 
     override fun close() {
+        previewCache.evictAll()
         fastCache.evictAll()
         hdCache.evictAll()
         wordCache.evictAll()
