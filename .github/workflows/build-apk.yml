@@ -23,6 +23,19 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Node.js 20 kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Offline PPTX motorunu indir
+        run: |
+          mkdir -p app/src/main/assets/pptx_viewer /tmp/pptx-pkg
+          npm pack @aiden0z/pptx-renderer@latest --pack-destination /tmp/pptx-pkg
+          tar -xzf /tmp/pptx-pkg/*.tgz -C /tmp/pptx-pkg
+          cp /tmp/pptx-pkg/package/dist/aiden0z-pptx-renderer.browser.es.js app/src/main/assets/pptx_viewer/aiden0z-pptx-renderer.browser.es.js
+          ls -lh app/src/main/assets/pptx_viewer/aiden0z-pptx-renderer.browser.es.js
+
       - name: Debug APK derle
         run: gradle assembleDebug --stacktrace
 
