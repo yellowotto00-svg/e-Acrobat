@@ -17,7 +17,7 @@ import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.FilterQuality; import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1163,9 +1163,9 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                                 val pan = event.calculatePan()
                                 val maxX = screenWidthPx * (scale - 1f) * 0.55f
                                 val maxY = screenHeightPx * (scale - 1f) * 0.45f
-                                if (kotlin.math.abs(pan.x) > 4f || kotlin.math.abs(pan.y) > 4f) {
+                                if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f && kotlin.math.abs(pan.x) > 4f) {
                                 offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                                offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                                // vertical pan flows to LazyColumn
                                 // consume pan movement
                                     event.changes.forEach { it.consume() }
                                 }
@@ -1336,7 +1336,7 @@ val latestIsSelPage by rememberUpdatedState(isSelectionPage)
 val haptic = LocalHapticFeedback.current
     
 
-    LaunchedEffect(engine, pageIndex, isHdZoom, isScrolling) { val cached = (if (isHdZoom) engine.getCachedHdPage(pageIndex) else engine.getCachedFastPage(pageIndex)) ?: engine.getCachedPreviewPage(pageIndex); if (cached != null && bitmap == null) { bitmap = cached }; if (bitmap == null) { engine.renderPreview(pageIndex)?.let { bitmap = it } }; if (!isScrolling) { delay(55); engine.renderPage(pageIndex = pageIndex, targetWidthPx = if (isHdZoom) 3200 else 1800, highRes = isHdZoom)?.let { bitmap = it } } }
+    LaunchedEffect(engine, pageIndex, isHdZoom, isScrolling) { val cached = (if (isHdZoom) engine.getCachedHdPage(pageIndex) else engine.getCachedFastPage(pageIndex)) ?: engine.getCachedPreviewPage(pageIndex); if (cached != null && bitmap == null) { bitmap = cached }; if (bitmap == null) { engine.renderPreview(pageIndex)?.let { bitmap = it } }; if (!isScrolling) { delay(55); engine.renderPage(pageIndex = pageIndex, targetWidthPx = if (isHdZoom) 3400 else 2160, highRes = isHdZoom)?.let { bitmap = it } } }
 
     Card(
         shape = RoundedCornerShape(6.dp),
@@ -1348,7 +1348,7 @@ val haptic = LocalHapticFeedback.current
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(engine.defaultAspectRatio)
+                    .aspectRatio(engine.getCachedAspectRatio(pageIndex))
                     .background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
@@ -1428,11 +1428,11 @@ val haptic = LocalHapticFeedback.current
                     bitmap = bitmap!!.asImageBitmap(),
                     contentDescription = "Sayfa ${pageIndex + 1}",
                     contentScale = ContentScale.FillWidth,
-                    colorFilter = colorFilter,
+                    colorFilter = colorFilter, filterQuality = FilterQuality.High,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Canvas(modifier = Modifier.matchParentSize()) {
-                    val tb = tileBitmap; val tr = tileRect; if (tb != null && tr != null && zoomScale > 1.75f && isCurrentPage) { drawImage(image = tb.asImageBitmap(), dstOffset = IntOffset((tr[0] * size.width).toInt(), (tr[1] * size.height).toInt()), dstSize = IntSize((tr[2] * size.width).toInt().coerceAtLeast(1), (tr[3] * size.height).toInt().coerceAtLeast(1)), colorFilter = colorFilter) }; for (b in searchHighlightBoxes) { drawRect(color = Color(0x66FACC15), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
+                    val tb = tileBitmap; val tr = tileRect; if (tb != null && tr != null && zoomScale > 1.75f && isCurrentPage) { drawImage(image = tb.asImageBitmap(), dstOffset = IntOffset((tr[0] * size.width).toInt(), (tr[1] * size.height).toInt()), dstSize = IntSize((tr[2] * size.width).toInt().coerceAtLeast(1), (tr[3] * size.height).toInt().coerceAtLeast(1)), colorFilter = colorFilter, filterQuality = FilterQuality.High) }; for (b in searchHighlightBoxes) { drawRect(color = Color(0x66FACC15), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
 for (b in activeSearchBoxes) { drawRect(color = Color(0x99F59E0B), topLeft = Offset(b.xFrac * size.width, b.yFrac * size.height), size = Size(b.wFrac * size.width, b.hFrac * size.height)) }
                     if (isSelectionPage && selStart >= 0 && selEnd >= 0 && selWords.isNotEmpty()) {
                         val a = minOf(selStart, selEnd).coerceIn(0, selWords.lastIndex)
@@ -1967,7 +1967,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                 else -> {
                     val safeIdx = selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)
                     val sheet = workbook!!.sheets[safeIdx]
-                    val loadKey = safeIdx.toString() + "|" + query
+                    val htmlKey = "${selectedSheet}_${query}"
                     Column(modifier = Modifier.fillMaxSize()) {
                         Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth().border(0.5.dp, Color(0xFFCBD5E1))) {
                             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2010,14 +2010,14 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                             "ExcelBridge"
                                         )
                                         webViewRef = this
-                                        lastLoadedKey = loadKey
+                                        tag = htmlKey
                                         loadDataWithBaseURL(null, ExcelEngine.renderSheetToHtml(sheet, query), "text/html", "UTF-8", null)
                                     }
                                 },
                                 update = { webView ->
                                     webViewRef = webView
-                                    if (lastLoadedKey != loadKey) {
-                                        lastLoadedKey = loadKey
+                                    if (webView.tag != htmlKey) {
+                                        webView.tag = htmlKey
                                         webView.loadDataWithBaseURL(null, ExcelEngine.renderSheetToHtml(sheet, query), "text/html", "UTF-8", null)
                                     }
                                 }
