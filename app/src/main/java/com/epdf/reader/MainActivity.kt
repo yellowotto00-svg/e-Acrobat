@@ -1274,7 +1274,7 @@ errorMsg = null
 try {
 withContext(Dispatchers.IO) {
 if (!pptxDir.exists()) pptxDir.mkdirs()
-file.copyTo(deckFile, overwrite = true)
+try { val mediaExts = listOf(".mov", ".mp4", ".m4v", ".avi", ".wmv", ".mkv", ".mpg", ".mpeg", ".webm", ".flv", ".wav", ".mp3", ".m4a", ".aac", ".wma"); val buf = ByteArray(65536); java.util.zip.ZipFile(file).use { zf -> java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(deckFile), 65536)).apply { setLevel(0) }.use { zos -> val entries = zf.entries(); while (entries.hasMoreElements()) { val entry = entries.nextElement(); val lower = entry.name.lowercase(); val isOversizedMedia = lower.startsWith("ppt/media/") && mediaExts.any { lower.endsWith(it) } && (entry.size > 2L * 1024L * 1024L || entry.compressedSize > 2L * 1024L * 1024L); zos.putNextEntry(java.util.zip.ZipEntry(entry.name)); if (!isOversizedMedia && !entry.isDirectory) { zf.getInputStream(entry).use { ins -> var n = ins.read(buf); while (n >= 0) { zos.write(buf, 0, n); n = ins.read(buf) } } }; zos.closeEntry() } } } } catch (e: Exception) { file.copyTo(deckFile, overwrite = true) }
 }
 isCopied = true
 } catch (e: Exception) {
