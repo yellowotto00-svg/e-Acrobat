@@ -6,7 +6,6 @@ import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -19,15 +18,19 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
 object PptxSlideRenderer {
+
+    private val trLocale = Locale("tr", "TR")
 
     private val chartPalette = intArrayOf(
         0xFF2563EB.toInt(),
@@ -72,6 +75,22 @@ object PptxSlideRenderer {
         return bmp
     }
 
+    private fun resolveFamilyName(fontFamily: String): String {
+        val f = fontFamily.lowercase(Locale.ROOT)
+        return when {
+            f.isBlank() -> "sans-serif"
+            f.contains("condensed") || f.contains("narrow") || f.contains("oswald") ||
+                f.contains("tw cen") || f.contains("agency") || f.contains("impact") ||
+                f.contains("din ") || f.contains("franklin") || f.contains("gill sans") ||
+                f.contains("bahnschrift") || f.contains("barlow") -> "sans-serif-condensed"
+            f.contains("light") || f.contains("thin") -> "sans-serif-light"
+            f.contains("times") || f.contains("georgia") || f.contains("cambria") ||
+                f.contains("garamond") || f.contains("palatino") || f.contains("serif") -> "serif"
+            f.contains("consolas") || f.contains("courier") || f.contains("mono") -> "monospace"
+            else -> "sans-serif"
+        }
+    }
+
     private fun buildLinearGradient(rect: RectF, grad: GradientSpec): LinearGradient {
         val rad = Math.toRadians(grad.angleDeg.toDouble())
         val cx = rect.centerX()
@@ -102,7 +121,7 @@ object PptxSlideRenderer {
             return
         }
 
-        val shapePath = buildShapePath(el, rect, ptToPx)
+        val shapePath = buildShapePath(el, rect)
 
         // Fill
         val hasGrad = el.bgGradient != null && el.bgGradient.colors.size >= 2
@@ -203,7 +222,7 @@ object PptxSlideRenderer {
         if (el.hasArrowStart) drawArrowHead(sx, sy, ex, ey)
     }
 
-    private fun buildShapePath(el: SlideElement, r: RectF, ptToPx: Float): Path {
+    private fun buildShapePath(el: SlideElement, r: RectF): Path {
         val custom = el.customPath
         if (custom != null && custom.commands.isNotEmpty() && custom.w > 0f && custom.h > 0f) {
             val sx = r.width() / custom.w
@@ -228,7 +247,7 @@ object PptxSlideRenderer {
         val p = Path()
         val w = r.width()
         val h = r.height()
-        when (el.shapeKind.lowercase()) {
+        when (el.shapeKind.lowercase(Locale.ROOT)) {
             "roundrect", "round_rect", "rounded" -> {
                 val rad = min(w, h) * 0.14f
                 p.addRoundRect(r, rad, rad, Path.Direction.CW)
@@ -326,77 +345,88 @@ object PptxSlideRenderer {
         return p
     }
 
-    private fun drawTextBox(canvas: Canvas, el: SlideElement, rect: RectF, ptToPx: Float) {
-        val padL = (el.padLeftPt * ptToPx).coerceIn(2f, rect.width() * 0.25f)
-        val padR = (el.padRightPt * ptToPx).coerceIn(2f, rect.width() * 0.25f)
-        val padT = (el.padTopPt * ptToPx).coerceIn(1f, rect.height() * 0.25f)
-        val padB = (el.padBottomPt * ptToPx).coerceIn(1f, rect.height() * 0.25f)
-        val availW = (rect.width() - padL - padR).toInt().coerceAtLeast(8)
-        val availH = (rect.height() - padT - padB).coerceAtLeast(8f)
-
+    private fun buildParagraphLayouts(
+        paragraphs: List<SlideParagraph>,
+        availW: Int,
+        ptToPx: Float,
+        scaleFactor: Float,
+        overrideColor: Color? = null,
+        forceBold: Boolean = false
+    ): Pair<List<StaticLayout>, Float> {
         val basePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = Typeface.SANS_SERIF
         }
-
-        fun buildLayouts(scaleFactor: Float): Pair<List<StaticLayout>, Float> {
-            val layouts = ArrayList<StaticLayout>(el.paragraphs.size)
-            var totalH = 0f
-            for (para in el.paragraphs) {
-                val ssb = SpannableStringBuilder()
-                if (para.bullet.isNotEmpty()) {
-                    val first = para.runs.firstOrNull()
-                    val bPx = ((first?.fontSizePt ?: 16f) * ptToPx * scaleFactor).toInt().coerceAtLeast(7)
-                    val start = ssb.length
-                    ssb.append(para.bullet)
-                    ssb.setSpan(AbsoluteSizeSpan(bPx, false), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    ssb.setSpan(ForegroundColorSpan((first?.color ?: Color(0xFF111827)).toArgb()), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-                for (run in para.runs) {
-                    val start = ssb.length
-                    ssb.append(run.text)
-                    val end = ssb.length
-                    if (end > start) {
-                        val sizePx = (run.fontSizePt * ptToPx * scaleFactor).toInt().coerceAtLeast(7)
-                        ssb.setSpan(AbsoluteSizeSpan(sizePx, false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        ssb.setSpan(ForegroundColorSpan(run.color.toArgb()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        val style = when {
-                            run.bold && run.italic -> Typeface.BOLD_ITALIC
-                            run.bold -> Typeface.BOLD
-                            run.italic -> Typeface.ITALIC
-                            else -> Typeface.NORMAL
-                        }
-                        if (style != Typeface.NORMAL) {
-                            ssb.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        }
-                        if (run.underline) ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        if (run.strike) ssb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val layouts = ArrayList<StaticLayout>(paragraphs.size)
+        var totalH = 0f
+        for (para in paragraphs) {
+            val ssb = SpannableStringBuilder()
+            if (para.bullet.isNotEmpty()) {
+                val first = para.runs.firstOrNull()
+                val bPx = ((first?.fontSizePt ?: 16f) * ptToPx * scaleFactor).toInt().coerceAtLeast(7)
+                val start = ssb.length
+                ssb.append(para.bullet)
+                ssb.setSpan(AbsoluteSizeSpan(bPx, false), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(ForegroundColorSpan((overrideColor ?: first?.color ?: Color(0xFF111827)).toArgb()), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            for (run in para.runs) {
+                val start = ssb.length
+                val txt = if (run.allCaps) run.text.uppercase(trLocale) else run.text
+                ssb.append(txt)
+                val end = ssb.length
+                if (end > start) {
+                    val sizePx = (run.fontSizePt * ptToPx * scaleFactor).toInt().coerceAtLeast(7)
+                    ssb.setSpan(AbsoluteSizeSpan(sizePx, false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    ssb.setSpan(ForegroundColorSpan((overrideColor ?: run.color).toArgb()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val fam = resolveFamilyName(run.fontFamily)
+                    if (fam != "sans-serif") {
+                        ssb.setSpan(TypefaceSpan(fam), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
-                }
-                if (ssb.isNotEmpty()) {
-                    val align = when (para.align) {
-                        "ctr" -> Layout.Alignment.ALIGN_CENTER
-                        "r" -> Layout.Alignment.ALIGN_OPPOSITE
-                        else -> Layout.Alignment.ALIGN_NORMAL
+                    val isBold = run.bold || forceBold
+                    val style = when {
+                        isBold && run.italic -> Typeface.BOLD_ITALIC
+                        isBold -> Typeface.BOLD
+                        run.italic -> Typeface.ITALIC
+                        else -> Typeface.NORMAL
                     }
-                    val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, basePaint, availW)
-                        .setAlignment(align)
-                        .setLineSpacing(0f, 1.12f)
-                        .setIncludePad(false)
-                        .build()
-                    layouts.add(layout)
-                    totalH += layout.height + (2.5f * ptToPx * scaleFactor)
+                    if (style != Typeface.NORMAL) {
+                        ssb.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    if (run.underline) ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (run.strike) ssb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
-            return layouts to totalH
+            if (ssb.isNotEmpty()) {
+                val align = when (para.align) {
+                    "ctr" -> Layout.Alignment.ALIGN_CENTER
+                    "r" -> Layout.Alignment.ALIGN_OPPOSITE
+                    else -> Layout.Alignment.ALIGN_NORMAL
+                }
+                val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, basePaint, availW)
+                    .setAlignment(align)
+                    .setLineSpacing(0f, 1.12f)
+                    .setIncludePad(false)
+                    .build()
+                layouts.add(layout)
+                totalH += layout.height + (2.0f * ptToPx * scaleFactor)
+            }
         }
+        return layouts to totalH
+    }
 
-        // First measure at 0.96x (matches Office Calibri/Arial metrics on Android Roboto)
-        var scale = 0.96f
-        var (layouts, totalH) = buildLayouts(scale)
-        if (totalH > availH * 1.06f && totalH > 0f) {
-            val fit = (availH / totalH).coerceIn(0.68f, 0.94f)
+    private fun drawTextBox(canvas: Canvas, el: SlideElement, rect: RectF, ptToPx: Float) {
+        val padL = (el.padLeftPt * ptToPx).coerceIn(2f, rect.width() * 0.22f)
+        val padR = (el.padRightPt * ptToPx).coerceIn(2f, rect.width() * 0.22f)
+        val padT = (el.padTopPt * ptToPx).coerceIn(1f, rect.height() * 0.22f)
+        val padB = (el.padBottomPt * ptToPx).coerceIn(1f, rect.height() * 0.22f)
+        val availW = (rect.width() - padL - padR).toInt().coerceAtLeast(8)
+        val availH = (rect.height() - padT - padB).coerceAtLeast(8f)
+
+        var scale = 0.94f
+        var (layouts, totalH) = buildParagraphLayouts(el.paragraphs, availW, ptToPx, scale)
+        if (totalH > availH * 1.03f && totalH > 0f) {
+            val fit = (availH / totalH).coerceIn(0.62f, 0.94f)
             scale *= fit
-            val res = buildLayouts(scale)
+            val res = buildParagraphLayouts(el.paragraphs, availW, ptToPx, scale)
             layouts = res.first
             totalH = res.second
         }
@@ -407,37 +437,49 @@ object PptxSlideRenderer {
             else -> rect.top + padT
         }
 
+        canvas.save()
+        canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom + (4f * ptToPx))
         var curY = startY
         for (layout in layouts) {
             canvas.save()
             canvas.translate(rect.left + padL, curY)
             layout.draw(canvas)
             canvas.restore()
-            curY += layout.height + (2.5f * ptToPx * scale)
+            curY += layout.height + (2.0f * ptToPx * scale)
         }
+        canvas.restore()
     }
 
     private fun drawTable(canvas: Canvas, td: TableData, rect: RectF, ptToPx: Float) {
         val rowCount = td.rows.size
         if (rowCount == 0) return
-        val rowH = rect.height() / rowCount.toFloat()
+
         val totalWeight = td.colWeights.sum().coerceAtLeast(0.01f)
+        val rawHeights = if (td.rowHeights.size == rowCount) td.rowHeights else List(rowCount) { 1f }
+        val totalRowH = rawHeights.sum().coerceAtLeast(0.01f)
+
+        val accent = td.accentColor
+        val horizBorderColor = Color(accent.red, accent.green, accent.blue, 0.38f).toArgb()
+        val outerBorderColor = Color(accent.red, accent.green, accent.blue, 0.45f).toArgb()
 
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = 0xFFCBD5E1.toInt()
-            strokeWidth = (0.7f * ptToPx).coerceAtLeast(1f)
+            color = horizBorderColor
+            strokeWidth = (0.85f * ptToPx).coerceAtLeast(1.1f)
         }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = Typeface.SANS_SERIF
-        }
 
+        var yCursor = rect.top
         td.rows.forEachIndexed { rIdx, row ->
-            val y0 = rect.top + rIdx * rowH
-            val y1 = y0 + rowH
+            val rowH = (rawHeights[rIdx] / totalRowH) * rect.height()
+            val y0 = yCursor
+            val y1 = (y0 + rowH).coerceAtMost(rect.bottom)
+            yCursor = y1
+
+            val isHeaderRow = td.firstRow && rIdx == 0
             var xCursor = rect.left
             var colIdx = 0
+
             for (cell in row) {
                 var spanW = 0f
                 for (k in 0 until cell.colSpan) {
@@ -448,35 +490,72 @@ object PptxSlideRenderer {
                 val cellRect = RectF(xCursor, y0, (xCursor + spanW).coerceAtMost(rect.right), y1)
                 xCursor += spanW
 
-                fillPaint.color = (cell.bgColor ?: if (rIdx == 0) Color(0xFFF1F5F9) else Color.White).toArgb()
+                val defaultBg = when {
+                    isHeaderRow -> accent
+                    td.bandRow && rIdx % 2 == 1 -> Color(accent.red, accent.green, accent.blue, 0.06f)
+                    else -> Color.White
+                }
+                val bgCol = cell.bgColor ?: defaultBg
+                fillPaint.color = bgCol.toArgb()
                 canvas.drawRect(cellRect, fillPaint)
-                canvas.drawRect(cellRect, borderPaint)
 
-                if (cell.text.isNotBlank()) {
-                    val pad = (2.5f * ptToPx).coerceAtLeast(3f)
-                    val availW = (cellRect.width() - pad * 2).toInt().coerceAtLeast(6)
-                    val fontSizePx = (10.5f * ptToPx).coerceIn(8f, (rowH * 0.55f).coerceAtLeast(8f))
-                    textPaint.textSize = fontSizePx
-                    textPaint.color = cell.textColor.toArgb()
-                    textPaint.typeface = if (cell.bold || rIdx == 0) Typeface.DEFAULT_BOLD else Typeface.SANS_SERIF
-                    val align = when (cell.align) {
-                        "ctr" -> Layout.Alignment.ALIGN_CENTER
-                        "r" -> Layout.Alignment.ALIGN_OPPOSITE
-                        else -> Layout.Alignment.ALIGN_NORMAL
+                // Horizontal divider line at bottom of every row (clean PowerPoint Medium/Light table style)
+                canvas.drawLine(cellRect.left, cellRect.bottom, cellRect.right, cellRect.bottom, borderPaint)
+
+                val padX = (4.5f * ptToPx).coerceIn(4f, cellRect.width() * 0.16f)
+                val padY = (2.0f * ptToPx).coerceIn(2f, cellRect.height() * 0.16f)
+                val availW = (cellRect.width() - padX * 2f).toInt().coerceAtLeast(8)
+                val availH = (cellRect.height() - padY * 2f).coerceAtLeast(8f)
+
+                val bgLum = 0.299f * bgCol.red + 0.587f * bgCol.green + 0.114f * bgCol.blue
+                val overrideCol = if (isHeaderRow && cell.bgColor == null && bgLum < 0.62f) Color.White else null
+
+                val cellParas = if (cell.paragraphs.isNotEmpty()) {
+                    cell.paragraphs
+                } else if (cell.text.isNotBlank()) {
+                    listOf(
+                        SlideParagraph(
+                            runs = listOf(
+                                SlideRun(
+                                    text = cell.text,
+                                    fontSizePt = cell.fontSizePt,
+                                    bold = cell.bold || isHeaderRow,
+                                    color = overrideCol ?: cell.textColor
+                                )
+                            ),
+                            align = cell.align
+                        )
+                    )
+                } else emptyList()
+
+                if (cellParas.isNotEmpty()) {
+                    var scale = 0.96f
+                    var (layouts, totalH) = buildParagraphLayouts(cellParas, availW, ptToPx, scale, overrideCol, isHeaderRow)
+                    if (totalH > availH * 1.04f && totalH > 0f) {
+                        val fit = (availH / totalH).coerceIn(0.65f, 0.94f)
+                        scale *= fit
+                        val res = buildParagraphLayouts(cellParas, availW, ptToPx, scale, overrideCol, isHeaderRow)
+                        layouts = res.first
+                        totalH = res.second
                     }
-                    val layout = StaticLayout.Builder.obtain(cell.text, 0, cell.text.length, textPaint, availW)
-                        .setAlignment(align)
-                        .setIncludePad(false)
-                        .build()
                     canvas.save()
                     canvas.clipRect(cellRect)
-                    val ty = cellRect.top + ((cellRect.height() - layout.height) / 2f).coerceAtLeast(pad)
-                    canvas.translate(cellRect.left + pad, ty)
-                    layout.draw(canvas)
+                    var ty = cellRect.top + padY + ((availH - totalH) / 2f).coerceAtLeast(0f)
+                    for (layout in layouts) {
+                        canvas.save()
+                        canvas.translate(cellRect.left + padX, ty)
+                        layout.draw(canvas)
+                        canvas.restore()
+                        ty += layout.height + (1.5f * ptToPx * scale)
+                    }
                     canvas.restore()
                 }
             }
         }
+
+        // Subtle outer border around the table
+        borderPaint.color = outerBorderColor
+        canvas.drawRect(rect, borderPaint)
     }
 
     private fun drawChart(canvas: Canvas, chart: ChartData, rect: RectF, ptToPx: Float) {
@@ -496,7 +575,6 @@ object PptxSlideRenderer {
         val pad = (10f * ptToPx).coerceIn(8f, rect.width() * 0.08f)
         var topY = rect.top + pad
 
-        // Title
         if (chart.title.isNotBlank()) {
             val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF0F172A.toInt()
@@ -534,10 +612,7 @@ object PptxSlideRenderer {
             else -> {
                 val maxVal = chart.series.flatMap { it.values }.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
                 val catCount = maxOf(chart.categories.size, chart.series.maxOfOrNull { it.values.size } ?: 1)
-                val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFFE2E8F0.toInt()
-                    strokeWidth = 1f
-                }
+                val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE2E8F0.toInt(); strokeWidth = 1f }
                 val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = 0xFF64748B.toInt()
                     textSize = (8.5f * ptToPx).coerceIn(9f, 22f)
@@ -546,24 +621,18 @@ object PptxSlideRenderer {
                     val frac = step / 4f
                     val y = plotRect.bottom - frac * plotRect.height()
                     canvas.drawLine(plotRect.left, y, plotRect.right, y, gridPaint)
-                    val lbl = String.format(java.util.Locale.US, "%.0f", maxVal * frac)
+                    val lbl = String.format(Locale.US, "%.0f", maxVal * frac)
                     axisPaint.textAlign = Paint.Align.RIGHT
                     canvas.drawText(lbl, plotRect.left - 4f, y + axisPaint.textSize * 0.35f, axisPaint)
                 }
-
                 val groupW = plotRect.width() / maxOf(1, catCount).toFloat()
                 if (chart.chartType == "line" || chart.chartType == "area") {
                     chart.series.forEachIndexed { sIdx, ser ->
                         val col = ser.color?.toArgb() ?: chartPalette[sIdx % chartPalette.size]
                         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            style = Paint.Style.STROKE
-                            color = col
-                            strokeWidth = (2.2f * ptToPx).coerceIn(2f, 6f)
+                            style = Paint.Style.STROKE; color = col; strokeWidth = (2.2f * ptToPx).coerceIn(2f, 6f)
                         }
-                        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            style = Paint.Style.FILL
-                            color = col
-                        }
+                        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = col }
                         val path = Path()
                         ser.values.forEachIndexed { i, v ->
                             val x = plotRect.left + (i + 0.5f) * groupW
@@ -587,8 +656,6 @@ object PptxSlideRenderer {
                         }
                     }
                 }
-
-                // Category labels
                 axisPaint.textAlign = Paint.Align.CENTER
                 chart.categories.take(catCount).forEachIndexed { i, cat ->
                     val x = plotRect.left + (i + 0.5f) * groupW
@@ -597,11 +664,9 @@ object PptxSlideRenderer {
             }
         }
 
-        // Legend
         if (legendH > 0f) {
             val legPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = (8.5f * ptToPx).coerceIn(9f, 20f)
-                color = 0xFF334155.toInt()
+                textSize = (8.5f * ptToPx).coerceIn(9f, 20f); color = 0xFF334155.toInt()
             }
             val items = if (chart.chartType == "pie" || chart.chartType == "doughnut") chart.categories.take(6) else chart.series.map { it.name }.take(6)
             var lx = rect.left + pad
