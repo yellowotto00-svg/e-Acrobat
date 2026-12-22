@@ -122,6 +122,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipFile
+import androidx.webkit.WebViewAssetLoader
+import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 
 private val BrandTeal = Color(0xFFD97706)
 private val BrandTealLight = Color(0xFF14B8A6)
@@ -1249,152 +1255,216 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
 /* PdfPageCard replaced by native AcrobatPdfView */ @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    var zipFile by remember { mutableStateOf<ZipFile?>(null) }
-    var slideNums by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var slideSize by remember { mutableStateOf(12192000L to 6858000L) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
-    var showJumpDialog by remember { mutableStateOf(false) }
+val context = LocalContext.current
+val pptxDir = remember(context) { File(context.cacheDir, "pptx_view_dir") }
+val deckFile = remember(pptxDir) { File(pptxDir, "deck.pptx") }
 
-    val bitmapCache = remember(file.absolutePath) { LruCache<Int, Bitmap>(16) }
-    val zipLock = remember(file.absolutePath) { Any() }
+var isCopied by remember(file.absolutePath) { mutableStateOf(false) }
+var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
+var currentSlide by remember(file.absolutePath) { mutableStateOf(1) }
+var totalSlides by remember(file.absolutePath) { mutableStateOf(0) }
+var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
 
-    DisposableEffect(file.absolutePath) {
-        if (!fileName.lowercase().endsWith(".pptx")) {
-            errorMsg = "Eski .ppt formatı desteklenmiyor. Lütfen dosyayı .pptx olarak kaydedin."
-        } else {
-            try {
-                val zf = ZipFile(file)
-                zipFile = zf
-                slideSize = PptxCanvasEngine.readSlideSize(zf)
-                slideNums = PptxCanvasEngine.readSlideOrder(zf)
-                if (slideNums.isEmpty()) errorMsg = "Bu sunumda slayt bulunamadı."
-            } catch (e: Exception) {
-                errorMsg = "Sunum açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
-            }
-        }
-        onDispose { bitmapCache.evictAll(); runCatching { zipFile?.close() } }
-    }
+LaunchedEffect(file.absolutePath) {
+isCopied = false
+isLoading = true
+currentSlide = 1
+totalSlides = 0
+errorMsg = null
+try {
+withContext(Dispatchers.IO) {
+if (!pptxDir.exists()) pptxDir.mkdirs()
+file.copyTo(deckFile, overwrite = true)
+}
+isCopied = true
+} catch (e: Exception) {
+errorMsg = e.localizedMessage ?: "Sunum dosyası kopyalanamadı."
+isLoading = false
+}
+}
 
-    val currentSlide by remember { derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, maxOf(1, slideNums.size)) } }
+DisposableEffect(file.absolutePath) {
+onDispose {
+runCatching {
+if (deckFile.exists()) deckFile.delete()
+}
+}
+}
 
-    LaunchedEffect(currentSlide, zipFile, slideNums) {
-        val zf = zipFile ?: return@LaunchedEffect
-        if (slideNums.isEmpty()) return@LaunchedEffect
-        val idx = (currentSlide - 1).coerceIn(0, slideNums.lastIndex)
-        val targets = listOf(idx, idx + 1, idx + 2, idx - 1).filter { it in slideNums.indices }.map { slideNums[it] }
-        withContext(Dispatchers.IO) {
-            for (sNum in targets) {
-                if (bitmapCache.get(sNum) == null) {
-                    runCatching {
-                        val positioned = synchronized(zipLock) {
-                            PptxCanvasEngine.loadSlide(zf, sNum, slideSize.first, slideSize.second)
-                        }
-                        val bmp = PptxSlideRenderer.renderSlide(positioned, 1440)
-                        bitmapCache.put(sNum, bmp)
-                    }
-                }
-            }
-        }
-    }
+Scaffold(
+topBar = {
+TopAppBar(
+colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
+title = {
+Column {
+Text(
+text = fileName,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+fontWeight = FontWeight.SemiBold,
+fontSize = 15.sp
+)
+Text(
+text = if (isLoading && totalSlides == 0) "Sunum yükleniyor..." else "Sunum • $totalSlides slayt",
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+fontSize = 11.sp,
+color = Color(0xFF64748B)
+)
+}
+},
+navigationIcon = {
+IconButton(onClick = onBack) {
+Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri")
+}
+},
+actions = {
+IconButton(onClick = onShare) {
+Icon(Icons.Default.Share, contentDescription = "Paylaş")
+}
+}
+)
+}
+) { padding ->
+Box(
+modifier = Modifier
+.fillMaxSize()
+.padding(padding)
+.background(Color(0xFF1E293B))
+) {
+if (isCopied && errorMsg == null) {
+AndroidView(
+modifier = Modifier.fillMaxSize(),
+factory = { ctx ->
+val assetLoader = WebViewAssetLoader.Builder()
+.setDomain(WebViewAssetLoader.DEFAULT_DOMAIN)
+.addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx))
+.addPathHandler("/pptx/", WebViewAssetLoader.InternalStoragePathHandler(ctx, pptxDir))
+.build()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
-                title = {
-                    Column {
-                        Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                        Text(if (slideNums.isNotEmpty()) "Sunum • ${slideNums.size} slayt • Gerçek Ölçek" else "Sunum", style = MaterialTheme.typography.labelSmall, color = SlideAccent)
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
-                actions = { IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") } }
-            )
-        }
-    ) { padding ->
-        val screenWidthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(Color(0xFFDDE3EA))
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        do {
-                            val event = awaitPointerEvent()
-                            val cnt = event.changes.count { it.pressed }
-                            if (cnt >= 2) {
-                                val newScale = (scale * event.calculateZoom()).coerceIn(1f, 4.0f)
-                                val pan = event.calculatePan()
-                                scale = newScale
-                                if (newScale > 1.02f) {
-                                    val maxX = screenWidthPx * (newScale - 1f) * 0.55f
-                                    offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                                    offsetY = (offsetY + pan.y).coerceIn(-350f * newScale, 350f * newScale)
-                                } else { offsetX = 0f; offsetY = 0f }
-                                event.changes.forEach { it.consume() }
-                            } else if (cnt == 1 && scale > 1.05f) {
-                                val pan = event.calculatePan()
-                                val maxX = screenWidthPx * (scale - 1f) * 0.55f
-                                offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                                if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f) event.changes.forEach { it.consume() }
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
-                }
-        ) {
-            when {
-                errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
-                slideNums.isEmpty() -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+WebView(ctx).apply {
+setBackgroundColor(android.graphics.Color.parseColor("#1E293B"))
+settings.apply {
+builtInZoomControls = true
+displayZoomControls = false
+setSupportZoom(true)
+useWideViewPort = true
+loadWithOverviewMode = true
+allowFileAccess = false
+allowContentAccess = false
+domStorageEnabled = true
+javaScriptEnabled = true
+cacheMode = WebSettings.LOAD_NO_CACHE
+}
+webViewClient = object : WebViewClient() {
+override fun shouldInterceptRequest(
+view: WebView,
+request: WebResourceRequest
+): WebResourceResponse? {
+if (request.url.host != WebViewAssetLoader.DEFAULT_DOMAIN) {
+return WebResourceResponse(
+"text/plain",
+"utf-8",
+ByteArrayInputStream(ByteArray(0))
+)
+}
+val resp = assetLoader.shouldInterceptRequest(request.url) ?: return null
+val path = request.url.path?.lowercase() ?: ""
+when {
+path.endsWith(".js") || path.endsWith(".mjs") -> {
+resp.mimeType = "application/javascript"
+}
+path.endsWith(".pptx") -> {
+resp.mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+}
+}
+return resp
+}
+}
+webChromeClient = object : WebChromeClient() {
+override fun onReceivedTitle(view: WebView?, title: String?) {
+super.onReceivedTitle(view, title)
+val t = title ?: return
+when {
+t.startsWith("SLIDE:") -> {
+val parts = t.removePrefix("SLIDE:").split("/")
+val cur = parts.getOrNull(0)?.trim()?.toIntOrNull()
+val tot = parts.getOrNull(1)?.trim()?.toIntOrNull()
+if (cur != null) currentSlide = cur
+if (tot != null) totalSlides = tot
+isLoading = false
+}
+t.startsWith("ERR:") -> {
+errorMsg = t.removePrefix("ERR:").trim().ifBlank { "Sunum açılamadı." }
+isLoading = false
+}
+}
+}
+}
+loadUrl("https://" + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/pptx_viewer/viewer.html")
+}
+},
+onRelease = { webView ->
+webView.stopLoading()
+webView.destroy()
+}
+)
+}
 
+if (isLoading && errorMsg == null) {
+Box(
+modifier = Modifier
+.fillMaxSize()
+.background(Color(0xFF1E293B)),
+contentAlignment = Alignment.Center
+) {
+Column(horizontalAlignment = Alignment.CenterHorizontally) {
+CircularProgressIndicator(color = Color(0xFFD97706))
+Spacer(modifier = Modifier.height(12.dp))
+Text(
+text = "Sunum hazırlanıyor...",
+color = Color.White,
+fontSize = 14.sp
+)
+}
+}
+}
 
-                else -> {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 78.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
-                    ) {
-                        itemsIndexed(slideNums, key = { _, slideNum -> slideNum }) { idx, slideNum ->
-                            PositionedSlideCard(zipFile!!, zipLock, idx + 1, slideNums.size, slideNum, slideSize.first, slideSize.second, bitmapCache)
-                        }
-                    }
-                    FastScrollbar(listState = listState, itemCount = slideNums.size, labelPrefix = "Slayt", modifier = Modifier.align(Alignment.CenterEnd))
-                    Surface(
-                        onClick = { showJumpDialog = true },
-                        shape = RoundedCornerShape(24.dp),
-                        color = SlideAccent,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
-                    ) {
-                        Text("Slayt $currentSlide / ${slideNums.size}", color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
-                    }
-                }
-            }
-        }
-    }
+errorMsg?.let { msg ->
+Box(
+modifier = Modifier
+.fillMaxSize()
+.padding(24.dp),
+contentAlignment = Alignment.Center
+) {
+Text(
+text = msg,
+color = Color.White,
+fontSize = 14.sp
+)
+}
+}
 
-    if (showJumpDialog && slideNums.isNotEmpty()) {
-        var input by remember { mutableStateOf(currentSlide.toString()) }
-        AlertDialog(
-            onDismissRequest = { showJumpDialog = false },
-            title = { Text("Slayta Git") },
-            text = { OutlinedTextField(value = input, onValueChange = { input = it.filter { c -> c.isDigit() } }, label = { Text("Slayt (1 - ${slideNums.size})") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    input.toIntOrNull()?.coerceIn(1, slideNums.size)?.let { t -> scope.launch { listState.scrollToItem(t - 1) } }
-                    showJumpDialog = false
-                }) { Text("Git") }
-            },
-            dismissButton = { TextButton(onClick = { showJumpDialog = false }) { Text("İptal") } }
-        )
-    }
+if (!isLoading && errorMsg == null && totalSlides > 0) {
+Surface(
+modifier = Modifier
+.align(Alignment.BottomCenter)
+.padding(bottom = 20.dp),
+shape = RoundedCornerShape(50),
+color = Color(0xFFD97706),
+shadowElevation = 6.dp
+) {
+Text(
+text = "Slayt $currentSlide / $totalSlides",
+color = Color.White,
+fontSize = 13.sp,
+fontWeight = FontWeight.SemiBold,
+modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+)
+}
+}
+}
+}
 }
 
 @Composable
