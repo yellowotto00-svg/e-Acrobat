@@ -660,7 +660,7 @@ object ExcelEngine {
     position: relative;
     z-index: 2;
   }
-</style>
+  td.excel-match-active { background-color: #FB923C !important; color: #FFFFFF !important; outline: 2.5px solid #EA580C; outline-offset: -2px; } </style>
 </head>
 <body>
 <div class="sheet-wrap">
@@ -716,7 +716,7 @@ object ExcelEngine {
 
                 val ref = "${indexToColLetters(c)}${r + 1}"
                 sb.append("<td data-ref=\"").append(ref).append("\"")
-                if (cell.colSpan > 1) sb.append(" colspan=\"").append(cell.colSpan).append("\"")
+                if (isMatch) sb.append(" class=\"excel-match\""); if (cell.colSpan > 1) sb.append(" colspan=\"").append(cell.colSpan).append("\"")
                 if (cell.rowSpan > 1) sb.append(" rowspan=\"").append(cell.rowSpan).append("\"")
                 if (styles.isNotEmpty()) sb.append(" style=\"").append(styles).append("\"")
                 sb.append(">").append(escapeHtml(cell.text)).append("</td>")
@@ -744,7 +744,7 @@ object ExcelEngine {
     }
   });
 })();
-</script>
+window.__excelMatches = Array.from(document.querySelectorAll('td.excel-match')); window.__excelMatchIdx = -1; window.excelJumpMatch = function(delta) { var list = window.__excelMatches || []; if (!list.length) { if (window.ExcelBridge && window.ExcelBridge.onSearchStatus) window.ExcelBridge.onSearchStatus(0, 0); return; } if (window.__excelMatchIdx >= 0 && window.__excelMatchIdx < list.length) { list[window.__excelMatchIdx].classList.remove('excel-match-active'); } if (window.__excelMatchIdx < 0) { window.__excelMatchIdx = delta >= 0 ? 0 : list.length - 1; } else { window.__excelMatchIdx = (window.__excelMatchIdx + delta + list.length) % list.length; } var el = list[window.__excelMatchIdx]; el.classList.add('excel-match-active'); el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); if (window.ExcelBridge && window.ExcelBridge.onSearchStatus) window.ExcelBridge.onSearchStatus(window.__excelMatchIdx + 1, list.length); }; setTimeout(function() { if ((window.__excelMatches || []).length > 0) { window.excelJumpMatch(1); } else if (window.ExcelBridge && window.ExcelBridge.onSearchStatus) { window.ExcelBridge.onSearchStatus(0, 0); } }, 80); </script>
 </body>
 </html>"""
         )
