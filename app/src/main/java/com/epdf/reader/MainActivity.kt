@@ -1,6 +1,6 @@
 package com.epdf.reader
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.ui.text.input.ImeAction; import androidx.compose.ui.graphics.drawscope.rotate; import com.github.barteksc.pdfviewer.PDFView; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.input.ImeAction; import androidx.compose.ui.graphics.drawscope.rotate; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.rememberScrollState
 
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -561,7 +561,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
         return
     }
 
-    var showEngineSettings by remember { mutableStateOf(false) }; var homePdfEngine by remember { mutableIntStateOf(EnginePrefs.getPdf(context)) }; var homePptxEngine by remember { mutableIntStateOf(EnginePrefs.getPptx(context)) }; var homeExcelEngine by remember { mutableIntStateOf(EnginePrefs.getExcel(context)) }; if (showEngineSettings) { EngineSettingsDialog(pdfEngine = homePdfEngine, pptxEngine = homePptxEngine, excelEngine = homeExcelEngine, onPdf = { homePdfEngine = it; EnginePrefs.setPdf(context, it) }, onPptx = { homePptxEngine = it; EnginePrefs.setPptx(context, it) }, onExcel = { homeExcelEngine = it; EnginePrefs.setExcel(context, it) }, onDismiss = { showEngineSettings = false }) }; val opened = activeDoc
+    val opened = activeDoc
     if (opened != null) {
         val file = File(opened.localPath)
         when (opened.type) {
@@ -603,9 +603,9 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Engin PDF", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = InkDark)
-                        Text("Çevrimdışı Belge & Dönüştürme Stüdyosu", fontSize = 12.sp, color = TextSlate)
+                        Text("Çevrimdışı Belge Stüdyosu", fontSize = 12.sp, color = TextSlate)
                     }
-                    IconButton(onClick = { showEngineSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Motor Ayarları", tint = BrandTeal) }; Surface(shape = RoundedCornerShape(20.dp), color = BrandTealSoft) {
+                    Surface(shape = RoundedCornerShape(20.dp), color = BrandTealSoft) {
                         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = BrandTeal, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
@@ -616,7 +616,7 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White, tonalElevation = 4.dp) {
+            if (false) NavigationBar(containerColor = Color.White, tonalElevation = 4.dp) {
                 NavigationBarItem(
                     selected = currentTab == 0,
                     onClick = { currentTab = 0 },
@@ -998,7 +998,7 @@ private fun PdfViewerScreen(file: File, fileName: String, onBack: () -> Unit, on
     var engine by remember(file.absolutePath) { mutableStateOf<PdfEngine?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-   var readingMode by remember { mutableIntStateOf(0) }; var pdfEngine by remember { mutableIntStateOf(EnginePrefs.getPdf(ctx)) }; var localPptxE by remember { mutableIntStateOf(EnginePrefs.getPptx(ctx)) }; var localExcelE by remember { mutableIntStateOf(EnginePrefs.getExcel(ctx)) }; var showEngineSettings by remember { mutableStateOf(false) }; var pdfViewRef by remember { mutableStateOf<PDFView?>(null) }; var pdfiumPage by remember { mutableIntStateOf(1) }; if (showEngineSettings) { EngineSettingsDialog(pdfEngine = pdfEngine, pptxEngine = localPptxE, excelEngine = localExcelE, onPdf = { pdfEngine = it; EnginePrefs.setPdf(ctx, it) }, onPptx = { localPptxE = it; EnginePrefs.setPptx(ctx, it) }, onExcel = { localExcelE = it; EnginePrefs.setExcel(ctx, it) }, onDismiss = { showEngineSettings = false }) }
+   var readingMode by remember { mutableIntStateOf(0) }
 var showSearchBar by remember { mutableStateOf(false) }
 var searchQuery by remember { mutableStateOf("") }
 var isSearching by remember { mutableStateOf(false) }; var searchProgress by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current
@@ -1040,7 +1040,7 @@ val eyeCareMatrix = remember { ColorMatrix(floatArrayOf(0.98f, 0f, 0f, 0f, 0f, 0
 
     DisposableEffect(file.absolutePath) {
         try {
-            val eng = PdfEngine(file)
+            val eng = PdfEngine(file, ctx.applicationContext)
             engine = eng
             pageCount = eng.pageCount
         } catch (e: Exception) {
@@ -1076,12 +1076,12 @@ return@LaunchedEffect
 }
 isSearching = true
 delay(260)
-searchHits = emptyList(); activeHitIdx = -1; searchProgress = "0/$pageCount"; val collected = mutableListOf<PdfEngine.SearchHit>(); val hits = eng.searchPages(searchQuery, startPageIndex = (currentPage - 1).coerceAtLeast(0), onProgress = { s, t -> scope.launch(Dispatchers.Main) { searchProgress = "$s/$t" } }, onHitFound = { hit -> collected.add(hit); val snapshot = collected.toList(); scope.launch(Dispatchers.Main) { searchHits = snapshot; if (activeHitIdx < 0) { activeHitIdx = 0; if (pdfEngine == 0) pdfViewRef?.jumpTo(hit.pageIndex, true) else listState.scrollToItem(hit.pageIndex) } } })
+searchHits = emptyList(); activeHitIdx = -1; searchProgress = "0/$pageCount"; val collected = mutableListOf<PdfEngine.SearchHit>(); val hits = eng.searchPages(searchQuery, startPageIndex = (currentPage - 1).coerceAtLeast(0), onProgress = { s, t -> scope.launch(Dispatchers.Main) { searchProgress = "$s/$t" } }, onHitFound = { hit -> collected.add(hit); val snapshot = collected.toList(); scope.launch(Dispatchers.Main) { searchHits = snapshot; if (activeHitIdx < 0) { activeHitIdx = 0; listState.scrollToItem(hit.pageIndex) } } })
 searchHits = hits
 isSearching = false
 if (hits.isNotEmpty()) {
 activeHitIdx = 0
-if (pdfEngine == 0) pdfViewRef?.jumpTo(hits[0].pageIndex, true) else listState.scrollToItem(hits[0].pageIndex)
+listState.scrollToItem(hits[0].pageIndex)
 } else {
 activeHitIdx = -1
 }
@@ -1116,7 +1116,7 @@ val activeHitBoxes = if (activeHitIdx in searchHits.indices) searchHits[activeHi
                             }
                         }
                     }) { Icon(Icons.Default.ContentCopy, contentDescription = "Metin Kopyala", tint = BrandTeal) }
-                   IconButton(onClick = { readingMode = (readingMode + 1) % 3; val lbl = when (readingMode) { 1 -> "Göz Koruma Modu"; 2 -> "Gece Modu"; else -> "Normal Mod" }; Toast.makeText(ctx, lbl, Toast.LENGTH_SHORT).show() }) { Icon(when (readingMode) { 1 -> Icons.Default.Visibility; 2 -> Icons.Default.LightMode; else -> Icons.Default.DarkMode }, contentDescription = "Okuma Modu", tint = if (readingMode == 1) Color(0xFFB45309) else Color(0xFF1E293B)) }; IconButton(onClick = { showEngineSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Motor Ayarları", tint = BrandTeal) }
+                   IconButton(onClick = { readingMode = (readingMode + 1) % 3; val lbl = when (readingMode) { 1 -> "Göz Koruma Modu"; 2 -> "Gece Modu"; else -> "Normal Mod" }; Toast.makeText(ctx, lbl, Toast.LENGTH_SHORT).show() }) { Icon(when (readingMode) { 1 -> Icons.Default.Visibility; 2 -> Icons.Default.LightMode; else -> Icons.Default.DarkMode }, contentDescription = "Okuma Modu", tint = if (readingMode == 1) Color(0xFFB45309) else Color(0xFF1E293B)) }
                     IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
                 }
             )
@@ -1125,8 +1125,8 @@ Surface(color = Color.White, shadowElevation = 4.dp, modifier = Modifier.fillMax
 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
 OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, placeholder = { Text("PDF içinde ara...") }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide(); if (searchHits.isNotEmpty()) { val targetIdx = if (activeHitIdx in searchHits.indices) activeHitIdx else 0; activeHitIdx = targetIdx; scope.launch { listState.scrollToItem(searchHits[targetIdx].pageIndex) } } }), modifier = Modifier.weight(1f))
 if (isSearching) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = BrandTeal) }; if (isSearching && searchHits.isEmpty()) { Text(searchProgress.ifEmpty { "..." }, style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) } else if (searchHits.isNotEmpty()) { Text("${activeHitIdx + 1}/${searchHits.size}", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) } else if (searchQuery.trim().length >= 2) { Text("Sonuç yok", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold) }
-IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val prev = if (activeHitIdx <= 0) searchHits.lastIndex else activeHitIdx - 1; activeHitIdx = prev; if (pdfEngine == 0) pdfViewRef?.jumpTo(searchHits[prev].pageIndex, true) else scope.launch { listState.scrollToItem(searchHits[prev].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }
-IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val next = if (activeHitIdx >= searchHits.lastIndex) 0 else activeHitIdx + 1; activeHitIdx = next; if (pdfEngine == 0) pdfViewRef?.jumpTo(searchHits[next].pageIndex, true) else scope.launch { listState.scrollToItem(searchHits[next].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
+IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val prev = if (activeHitIdx <= 0) searchHits.lastIndex else activeHitIdx - 1; activeHitIdx = prev; scope.launch { listState.scrollToItem(searchHits[prev].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }
+IconButton(enabled = searchHits.isNotEmpty(), onClick = { if (searchHits.isNotEmpty()) { val next = if (activeHitIdx >= searchHits.lastIndex) 0 else activeHitIdx + 1; activeHitIdx = next; scope.launch { listState.scrollToItem(searchHits[next].pageIndex) } } }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
 IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emptyList(); activeHitIdx = -1; isSearching = false }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
 }
 }
@@ -1176,7 +1176,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
         ) {
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
-                engine == null || pageCount == 0 -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center)); pdfEngine == 0 -> { AndroidView(modifier = Modifier.fillMaxSize(), factory = { c -> PDFView(c, null).apply { pdfViewRef = this; fromFile(file).enableSwipe(true).enableDoubletap(true).defaultPage((currentPage - 1).coerceAtLeast(0)).enableAntialiasing(true).spacing(8).nightMode(readingMode == 2).onPageChange { page, _ -> pdfiumPage = page + 1 }.load() } }, update = { pv -> pdfViewRef = pv; pv.setNightMode(readingMode == 2) }); Surface(onClick = { showJumpDialog = true }, shape = RoundedCornerShape(24.dp), color = BrandTeal, shadowElevation = 4.dp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)) { Text("Sayfa $pdfiumPage / $pageCount", color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)) } }; pdfEngine == 2 -> { LazyColumn(state = listState, contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxSize()) { items(count = pageCount, key = { it }) { pageIndex -> var pageTxt by remember(engine, pageIndex) { mutableStateOf("") }; LaunchedEffect(engine, pageIndex) { pageTxt = engine?.getPagePlainText(pageIndex).orEmpty() }; Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = if (readingMode == 2) Color(0xFF1E293B) else if (readingMode == 1) Color(0xFFFDF8EC) else Color.White), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(16.dp)) { Text("Sayfa ${pageIndex + 1}", style = MaterialTheme.typography.labelSmall, color = BrandTeal, fontWeight = FontWeight.Bold); Spacer(Modifier.height(6.dp)); SelectionContainer { Text(pageTxt.ifBlank { "(Bu sayfada metin bulunamadı)" }, fontSize = 15.sp, lineHeight = 23.sp, color = if (readingMode == 2) Color(0xFFE2E8F0) else InkDark) } } } } } }
+                engine == null || pageCount == 0 -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 else -> {
                     LazyColumn(
                         state = listState,
@@ -1188,7 +1188,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
                             PdfPageCard(
                                 engine = engine!!,
                                 pageIndex = pageIndex,
-                                zoomScale = scale, zoomOffsetX = offsetX, zoomOffsetY = offsetY, screenWidthPx = screenWidthPx.toFloat(), screenHeightPx = screenHeightPx.toFloat(), isCurrentPage = (pageIndex == currentPage - 1), readingMode = readingMode, searchHighlightBoxes = searchBoxesByPage[pageIndex].orEmpty(), activeSearchBoxes = if (activeHitPage == pageIndex) activeHitBoxes else emptyList(), isHdZoom = (scale > 1.15f && kotlin.math.abs(pageIndex - (currentPage - 1)) <= 1),
+                                zoomScale = scale, zoomOffsetX = offsetX, zoomOffsetY = offsetY, screenWidthPx = screenWidthPx.toFloat(), screenHeightPx = screenHeightPx.toFloat(), isCurrentPage = (pageIndex == currentPage - 1), isScrolling = listState.isScrollInProgress, readingMode = readingMode, searchHighlightBoxes = searchBoxesByPage[pageIndex].orEmpty(), activeSearchBoxes = if (activeHitPage == pageIndex) activeHitBoxes else emptyList(), isHdZoom = (scale > 1.15f && kotlin.math.abs(pageIndex - (currentPage - 1)) <= 1),
                                 colorFilter = when (readingMode) { 1 -> ColorFilter.colorMatrix(eyeCareMatrix); 2 -> ColorFilter.colorMatrix(invertMatrix); else -> null },
                                 isSelectionPage = (selPageIdx == pageIndex),
                                 selWords = if (selPageIdx == pageIndex) selWords else emptyList(),
@@ -1308,7 +1308,7 @@ IconButton(onClick = { showSearchBar = false; searchQuery = ""; searchHits = emp
 private fun PdfPageCard(
     engine: PdfEngine,
     pageIndex: Int,
-    isHdZoom: Boolean,
+    isHdZoom: Boolean, isScrolling: Boolean = false,
 zoomScale: Float = 1f, zoomOffsetX: Float = 0f, zoomOffsetY: Float = 0f, screenWidthPx: Float = 1080f, screenHeightPx: Float = 2400f, isCurrentPage: Boolean = false,
 readingMode: Int = 0,
 searchHighlightBoxes: List<PdfWordBox> = emptyList(),
@@ -1324,7 +1324,7 @@ activeSearchBoxes: List<PdfWordBox> = emptyList(),
     onClearSelection: () -> Unit,
     onDoubleTapZoom: () -> Unit
 ) {
-    var bitmap by remember(pageIndex, isHdZoom) { mutableStateOf<Bitmap?>(null) }; var tileBitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }; var tileRect by remember(pageIndex) { mutableStateOf<FloatArray?>(null) }; LaunchedEffect(pageIndex, zoomScale, zoomOffsetX, zoomOffsetY, isCurrentPage) { if (zoomScale > 1.75f && isCurrentPage) { delay(110); val sw = screenWidthPx.coerceAtLeast(1f); val sh = screenHeightPx.coerceAtLeast(1f); val visW = (1f / zoomScale).coerceIn(0.08f, 1f); val visH = (sh / (sw * zoomScale * engine.defaultAspectRatio.coerceAtLeast(0.5f))).coerceIn(0.08f, 1f); val padX = visW * 0.12f; val padY = visH * 0.12f; val cx = (0.5f - (zoomOffsetX / (sw * zoomScale))).coerceIn(0f, 1f); val cy = (0.5f - (zoomOffsetY / (sh * zoomScale))).coerceIn(0f, 1f); val leftFrac = (cx - visW * 0.5f - padX).coerceIn(0f, 0.92f); val topFrac = (cy - visH * 0.5f - padY).coerceIn(0f, 0.92f); val wFrac = (visW + padX * 2f).coerceIn(0.08f, 1f - leftFrac); val hFrac = (visH + padY * 2f).coerceIn(0.08f, 1f - topFrac); val tb = engine.renderZoomTile(pageIndex, 1280, 1600, leftFrac, topFrac, wFrac, hFrac); if (tb != null) { tileBitmap = tb; tileRect = floatArrayOf(leftFrac, topFrac, wFrac, hFrac) } } else { tileBitmap = null; tileRect = null } }
+    var bitmap by remember(engine, pageIndex, isHdZoom) { mutableStateOf<Bitmap?>((if (isHdZoom) engine.getCachedHdPage(pageIndex) else engine.getCachedFastPage(pageIndex)) ?: engine.getCachedPreviewPage(pageIndex)) }; var tileBitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }; var tileRect by remember(pageIndex) { mutableStateOf<FloatArray?>(null) }; LaunchedEffect(pageIndex, zoomScale, zoomOffsetX, zoomOffsetY, isCurrentPage) { if (zoomScale > 1.75f && isCurrentPage) { delay(110); val sw = screenWidthPx.coerceAtLeast(1f); val sh = screenHeightPx.coerceAtLeast(1f); val visW = (1f / zoomScale).coerceIn(0.08f, 1f); val visH = (sh / (sw * zoomScale * engine.defaultAspectRatio.coerceAtLeast(0.5f))).coerceIn(0.08f, 1f); val padX = visW * 0.12f; val padY = visH * 0.12f; val cx = (0.5f - (zoomOffsetX / (sw * zoomScale))).coerceIn(0f, 1f); val cy = (0.5f - (zoomOffsetY / (sh * zoomScale))).coerceIn(0f, 1f); val leftFrac = (cx - visW * 0.5f - padX).coerceIn(0f, 0.92f); val topFrac = (cy - visH * 0.5f - padY).coerceIn(0f, 0.92f); val wFrac = (visW + padX * 2f).coerceIn(0.08f, 1f - leftFrac); val hFrac = (visH + padY * 2f).coerceIn(0.08f, 1f - topFrac); val tb = engine.renderZoomTile(pageIndex, 1280, 1600, leftFrac, topFrac, wFrac, hFrac); if (tb != null) { tileBitmap = tb; tileRect = floatArrayOf(leftFrac, topFrac, wFrac, hFrac) } } else { tileBitmap = null; tileRect = null } }
     val latestWords by rememberUpdatedState(selWords)
     val latestStart by rememberUpdatedState(selStart)
     val latestEnd by rememberUpdatedState(selEnd)
@@ -1336,13 +1336,7 @@ val latestIsSelPage by rememberUpdatedState(isSelectionPage)
 val haptic = LocalHapticFeedback.current
     
 
-    LaunchedEffect(pageIndex, isHdZoom) {
-        bitmap = engine.renderPage(
-            pageIndex = pageIndex,
-            targetWidthPx = if (isHdZoom) 3200 else 1800,
-            highRes = isHdZoom
-        )
-    }
+    LaunchedEffect(engine, pageIndex, isHdZoom, isScrolling) { val cached = (if (isHdZoom) engine.getCachedHdPage(pageIndex) else engine.getCachedFastPage(pageIndex)) ?: engine.getCachedPreviewPage(pageIndex); if (cached != null && bitmap == null) { bitmap = cached }; if (bitmap == null) { engine.renderPreview(pageIndex)?.let { bitmap = it } }; if (!isScrolling) { delay(55); engine.renderPage(pageIndex = pageIndex, targetWidthPx = if (isHdZoom) 3200 else 1800, highRes = isHdZoom)?.let { bitmap = it } } }
 
     Card(
         shape = RoundedCornerShape(6.dp),
@@ -1500,7 +1494,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var offsetY by remember { mutableFloatStateOf(0f) }
     var showJumpDialog by remember { mutableStateOf(false) }
 
-    val ctx = LocalContext.current; var pptxEngine by remember { mutableIntStateOf(EnginePrefs.getPptx(ctx)) }; var localPdfE by remember { mutableIntStateOf(EnginePrefs.getPdf(ctx)) }; var localExcelE by remember { mutableIntStateOf(EnginePrefs.getExcel(ctx)) }; var showEngineSettings by remember { mutableStateOf(false) }; if (showEngineSettings) { EngineSettingsDialog(pdfEngine = localPdfE, pptxEngine = pptxEngine, excelEngine = localExcelE, onPdf = { localPdfE = it; EnginePrefs.setPdf(ctx, it) }, onPptx = { pptxEngine = it; EnginePrefs.setPptx(ctx, it) }, onExcel = { localExcelE = it; EnginePrefs.setExcel(ctx, it) }, onDismiss = { showEngineSettings = false }) }; val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(8) }
+    val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(8) }
 
     DisposableEffect(file.absolutePath) {
         if (!fileName.lowercase().endsWith(".pptx")) {
@@ -1538,7 +1532,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
-                actions = { IconButton(onClick = { showEngineSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Motor Ayarları", tint = SlideAccent) }; IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") } }
+                actions = { IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") } }
             )
         }
     ) { padding ->
@@ -1582,8 +1576,8 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
             when {
                 errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
                 slideNums.isEmpty() -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                pptxEngine == 1 -> { var deckHtml by remember(file.absolutePath) { mutableStateOf<String?>(null) }; LaunchedEffect(file.absolutePath) { deckHtml = withContext(Dispatchers.IO) { PptxCanvasEngine.renderDeckToHtml(file) } }; if (deckHtml == null) { CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = SlideAccent) } else { AndroidView(modifier = Modifier.fillMaxSize(), factory = { c -> WebView(c).apply { settings.javaScriptEnabled = true; settings.setSupportZoom(true); settings.builtInZoomControls = true; settings.displayZoomControls = false; settings.useWideViewPort = true; settings.loadWithOverviewMode = true; loadDataWithBaseURL(null, deckHtml!!, "text/html", "UTF-8", null) } }, update = {}) } }
-                pptxEngine == 2 -> { LazyColumn(state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxSize()) { itemsIndexed(slideNums) { idx, slideNum -> var s by remember(slideNum) { mutableStateOf(slideCache.get(slideNum)) }; LaunchedEffect(slideNum) { if (s == null) { s = withContext(Dispatchers.IO) { slideCache.get(slideNum) ?: PptxCanvasEngine.loadSlide(zipFile!!, slideNum, slideSize.first, slideSize.second).also { slideCache.put(slideNum, it) } } } }; Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Slayt ${idx + 1} / ${slideNums.size}", style = MaterialTheme.typography.labelSmall, color = SlideAccent, fontWeight = FontWeight.Bold); val loaded = s; if (loaded == null) { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = SlideAccent) } else { val imgs = loaded.elements.mapNotNull { it.bitmap }; imgs.forEach { bmp -> Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))) }; val txt = loaded.elements.flatMap { it.paragraphs }.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }.trim(); SelectionContainer { Text(txt.ifBlank { "(Bu slaytta metin bulunamadı)" }, fontSize = 14.5.sp, lineHeight = 22.sp, color = InkDark) } } } } } } }
+
+
                 else -> {
                     LazyColumn(
                         state = listState,
@@ -1838,7 +1832,7 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val clipboard = LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    var showEngineSettings by remember { mutableStateOf(false) }; var localPdfE by remember { mutableIntStateOf(EnginePrefs.getPdf(context)) }; var localPptxE by remember { mutableIntStateOf(EnginePrefs.getPptx(context)) }; var localExcelE by remember { mutableIntStateOf(EnginePrefs.getExcel(context)) }; if (showEngineSettings) { EngineSettingsDialog(pdfEngine = localPdfE, pptxEngine = localPptxE, excelEngine = localExcelE, onPdf = { localPdfE = it; EnginePrefs.setPdf(context, it) }, onPptx = { localPptxE = it; EnginePrefs.setPptx(context, it) }, onExcel = { localExcelE = it; EnginePrefs.setExcel(context, it) }, onDismiss = { showEngineSettings = false }) }
+    
     
     LaunchedEffect(file.absolutePath, darkReading) {
         htmlContent = null; errorMsg = null
@@ -1869,7 +1863,7 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
                         IconButton(onClick = { webViewRef?.findNext(true) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
                         IconButton(onClick = { searchOpen = false; searchQuery = ""; webViewRef?.clearMatches() }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
                     } else {
-                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }; IconButton(onClick = { showEngineSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Motor Ayarları", tint = ExcelAccent) }
+                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
                         IconButton(onClick = { val wv = webViewRef; if (wv != null) { wv.evaluateJavascript("window.getSelection().toString()") { sel -> val cleanSel = try { if (sel != null && sel != "null") org.json.JSONTokener(sel).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanSel.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanSel)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } else { wv.evaluateJavascript("document.body.innerText") { full -> val cleanFull = try { if (full != null && full != "null") org.json.JSONTokener(full).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanFull.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanFull)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } } } } } }) { Icon(Icons.Default.ContentCopy, contentDescription = "Kopyala") }
                                         IconButton(onClick = { darkReading = !darkReading }) { Icon(if (darkReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Tema") }
                         IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
@@ -1922,7 +1916,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var selectedCellValue by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
-    val ctx = LocalContext.current; var excelEngine by remember { mutableIntStateOf(EnginePrefs.getExcel(ctx)) }; var localPdfE by remember { mutableIntStateOf(EnginePrefs.getPdf(ctx)) }; var localPptxE by remember { mutableIntStateOf(EnginePrefs.getPptx(ctx)) }; var showEngineSettings by remember { mutableStateOf(false) }; if (showEngineSettings) { EngineSettingsDialog(pdfEngine = localPdfE, pptxEngine = localPptxE, excelEngine = excelEngine, onPdf = { localPdfE = it; EnginePrefs.setPdf(ctx, it) }, onPptx = { localPptxE = it; EnginePrefs.setPptx(ctx, it) }, onExcel = { excelEngine = it; EnginePrefs.setExcel(ctx, it) }, onDismiss = { showEngineSettings = false }) }; val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(file.absolutePath) {
@@ -1950,7 +1944,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                     else {
                         IconButton(onClick = { webViewRef?.zoomIn() }) { Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır") }
                         IconButton(onClick = { webViewRef?.zoomOut() }) { Icon(Icons.Default.ZoomOut, contentDescription = "Uzaklaştır") }
-                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }; IconButton(onClick = { showEngineSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Motor Ayarları", tint = ExcelAccent) }
+                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
                         IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
                     }
                 }
@@ -1989,7 +1983,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                 }
                             }
                         }
-                        if (excelEngine == 1) { val hScroll = rememberScrollState(); val qLow = query.trim().lowercase(Locale.ROOT); val visibleRows = if (qLow.isEmpty()) sheet.rows else sheet.rows.filterIndexed { i, r -> i == 0 || r.any { it.text.lowercase(Locale.ROOT).contains(qLow) } }; LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth().horizontalScroll(hScroll)) { itemsIndexed(visibleRows) { rIdx, row -> Row(modifier = Modifier.background(if (rIdx == 0) Color(0xFFE2E8F0) else if (rIdx % 2 == 0) Color(0xFFF8FAFC) else Color.White)) { row.forEachIndexed { cIdx, cell -> if (!cell.hiddenByMerge) { val cellRef = "C${cIdx + 1}R${rIdx + 1}"; Box(modifier = Modifier.width(sheet.colWidthsDp.getOrElse(cIdx) { 110 }.coerceIn(72, 240).dp).border(0.4.dp, Color(0xFFCBD5E1)).clickable { selectedCellRef = cellRef; selectedCellValue = cell.text; if (cell.text.isNotEmpty()) clipboard.setText(AnnotatedString(cell.text)) }.padding(horizontal = 8.dp, vertical = 6.dp)) { Text(cell.text, fontSize = 12.sp, fontWeight = if (rIdx == 0 || cell.isBold) FontWeight.Bold else FontWeight.Normal, color = InkDark, maxLines = 3, overflow = TextOverflow.Ellipsis) } } } } } } } else if (excelEngine == 2) { val headers = sheet.rows.firstOrNull().orEmpty().map { it.text }; val qLow = query.trim().lowercase(Locale.ROOT); val dataRows = sheet.rows.drop(1).filter { qLow.isEmpty() || it.any { c -> c.text.lowercase(Locale.ROOT).contains(qLow) } }; LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { itemsIndexed(dataRows) { rIdx, row -> Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text("Satır ${rIdx + 2}", style = MaterialTheme.typography.labelSmall, color = ExcelAccent, fontWeight = FontWeight.Bold); row.forEachIndexed { cIdx, cell -> if (cell.text.isNotBlank()) { val h = headers.getOrNull(cIdx).orEmpty().ifBlank { "Sütun ${cIdx + 1}" }; Row(modifier = Modifier.fillMaxWidth().clickable { selectedCellRef = "C${cIdx + 1}R${rIdx + 2}"; selectedCellValue = cell.text; clipboard.setText(AnnotatedString(cell.text)) }.padding(vertical = 2.dp)) { Text("$h: ", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = TextSlate); SelectionContainer { Text(cell.text, fontSize = 12.5.sp, color = InkDark) } } } } } } } } } else Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->
@@ -2512,10 +2506,7 @@ private object XlsxParser {
     }
 }
 
-private object EnginePrefs { private const val PREFS = "engin_pdf_engines"; private const val K_PDF = "pdf_engine"; private const val K_PPTX = "pptx_engine"; private const val K_EXCEL = "excel_engine"; fun getPdf(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(K_PDF, 0); fun setPdf(c: Context, v: Int) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(K_PDF, v).apply(); fun getPptx(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(K_PPTX, 0); fun setPptx(c: Context, v: Int) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(K_PPTX, v).apply(); fun getExcel(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(K_EXCEL, 0); fun setExcel(c: Context, v: Int) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(K_EXCEL, v).apply() }
-@Composable
-private fun EngineSettingsDialog(pdfEngine: Int, pptxEngine: Int, excelEngine: Int, onPdf: (Int) -> Unit, onPptx: (Int) -> Unit, onExcel: (Int) -> Unit, onDismiss: () -> Unit) { val pdfOpts = listOf("PDFium Pro (Akıcı Kaydırma & Zoom)", "Engin Vektör HD (Mavi Damla & %800)", "Metin & Hızlı Okuma (Reflow)"); val pptxOpts = listOf("Engin Canvas Pro (Kırpma & Döndürme)", "Chromium HTML5 / SVG Motoru", "Hızlı Slayt & Metin Kartları"); val excelOpts = listOf("Chromium Excel Pro (Birebir Stil)", "Yerel Android Tablo Grid", "Mobil Kart Görünümü"); AlertDialog(onDismissRequest = onDismiss, title = { Text("Motor Ayarları (v14.0)", fontWeight = FontWeight.Bold) }, text = { Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("PDF Motoru", fontWeight = FontWeight.Bold, color = BrandTeal, fontSize = 13.sp); pdfOpts.forEachIndexed { idx, lbl -> Row(modifier = Modifier.fillMaxWidth().clickable { onPdf(idx) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = pdfEngine == idx, onClick = { onPdf(idx) }); Text(lbl, fontSize = 12.5.sp) } }; HorizontalDivider(); Text("PowerPoint Motoru", fontWeight = FontWeight.Bold, color = SlideAccent, fontSize = 13.sp); pptxOpts.forEachIndexed { idx, lbl -> Row(modifier = Modifier.fillMaxWidth().clickable { onPptx(idx) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = pptxEngine == idx, onClick = { onPptx(idx) }); Text(lbl, fontSize = 12.5.sp) } }; HorizontalDivider(); Text("Excel Motoru", fontWeight = FontWeight.Bold, color = ExcelAccent, fontSize = 13.sp); excelOpts.forEachIndexed { idx, lbl -> Row(modifier = Modifier.fillMaxWidth().clickable { onExcel(idx) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = excelEngine == idx, onClick = { onExcel(idx) }); Text(lbl, fontSize = 12.5.sp) } } } }, confirmButton = { TextButton(onClick = onDismiss) { Text("Tamam") } })
-}
+
 private fun detectDocType(name: String, mime: String?): DocType {
     val l = name.lowercase(Locale.ROOT); val m = mime?.lowercase(Locale.ROOT).orEmpty()
     return when {
