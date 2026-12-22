@@ -16,6 +16,35 @@ data class GradientSpec(
     val angleDeg: Float = 0f
 )
 
+data class CustomPathCmd(
+    val type: Char,
+    val x1: Float = 0f,
+    val y1: Float = 0f,
+    val x2: Float = 0f,
+    val y2: Float = 0f,
+    val x3: Float = 0f,
+    val y3: Float = 0f
+)
+
+data class CustomPathSpec(
+    val w: Float,
+    val h: Float,
+    val commands: List<CustomPathCmd>
+)
+
+data class ChartSeries(
+    val name: String,
+    val values: List<Double>,
+    val color: Color? = null
+)
+
+data class ChartData(
+    val chartType: String,
+    val title: String,
+    val categories: List<String>,
+    val series: List<ChartSeries>
+)
+
 data class TableCellData(
     val text: String,
     val bgColor: Color? = null,
@@ -71,7 +100,13 @@ data class SlideElement(
     val verticalAnchor: String = "t",
     val rotDeg: Float = 0f,
     val prstGeom: String = "",
-    val clipToShape: Boolean = false
+    val clipToShape: Boolean = false,
+    val customPath: CustomPathSpec? = null,
+    val chartData: ChartData? = null,
+    val padLeftPt: Float = 4f,
+    val padTopPt: Float = 2f,
+    val padRightPt: Float = 4f,
+    val padBottomPt: Float = 2f
 )
 
 data class PositionedSlide(
@@ -671,6 +706,9 @@ object PptxCanvasEngine {
             low == "downarrow" -> "downArrow"
             low == "uparrow" -> "upArrow"
             low == "leftarrow" -> "leftArrow"
+            low.contains("octagon") -> "octagon"
+            low == "plus" || low == "mathplus" -> "plus"
+            low == "leftrightarrow" -> "leftRightArrow"
             low == "rightarrow" -> "rightArrow"
             low.contains("arrow") -> "rightArrow"
             else -> "rect"
@@ -941,6 +979,14 @@ object PptxCanvasEngine {
                 val curRuns = mutableListOf<SlideRun>()
                 var curAlign = "l"
                 var curBullet = ""
+        var curBuFont = ""
+        var padL = 4f; var padT = 2f; var padR = 4f; var padB = 2f
+        var inCustGeom = false; var inPath = false
+        var custPathW = 0f; var custPathH = 0f
+        var custSubCmd = ""
+        val custCmds = mutableListOf<CustomPathCmd>()
+        var custPts = mutableListOf<Pair<Float, Float>>()
+        var chartRId: String? = null
                 val autoNumCounters = IntArray(10) { 0 }
                 var curPLvl = 0
                 var curSize = 18f
@@ -991,6 +1037,9 @@ object PptxCanvasEngine {
 
                 fun resetShapeState() {
                     isHidden = false; hasPhTag = false; isTextBox = false; hasDiagramRel = false
+            padL = 4f; padT = 2f; padR = 4f; padB = 2f
+            inCustGeom = false; inPath = false; custPathW = 0f; custPathH = 0f; custSubCmd = ""; custCmds.clear(); custPts.clear()
+            chartRId = null
                     phType = null; phIdx = null
                     x = 0L; y = 0L; cx = 0L; cy = 0L
                     flipH = false; flipV = false; hasArrowStart = false; hasArrowEnd = false; isDashed = false
@@ -1122,6 +1171,28 @@ object PptxCanvasEngine {
                                 gChExtX = p.getAttributeValue(null, "cx")?.toDoubleOrNull() ?: 1.0
                                 gChExtY = p.getAttributeValue(null, "cy")?.toDoubleOrNull() ?: 1.0
                             }
+                        "custGeom" -> if (inSpPr) { inCustGeom = true; custCmds.clear(); custPathW = 0f; custPathH = 0f }
+                        "path" -> if (inCustGeom) {
+                            inPath = true
+                            val pw = p.getAttributeValue(null, "w")?.toFloatOrNull() ?: 0f
+                            val ph = p.getAttributeValue(null, "h")?.toFloatOrNull() ?: 0f
+                            if (pw > 0f) custPathW = pw
+                            if (ph > 0f) custPathH = ph
+                        }
+                        "moveTo" -> if (inPath) { custSubCmd = "M"; custPts.clear() }
+                        "lnTo" -> if (inPath) { custSubCmd = "L"; custPts.clear() }
+                        "quadBezTo" -> if (inPath) { custSubCmd = "Q"; custPts.clear() }
+                        "cubicBezTo" -> if (inPath) { custSubCmd = "C"; custPts.clear() }
+                        "close" -> if (inPath) { custCmds.add(CustomPathCmd('Z')) }
+                        "pt" -> if (inPath && custSubCmd.isNotEmpty()) {
+                            val px = p.getAttributeValue(null, "x")?.toFloatOrNull() ?: 0f
+                            val py = p.getAttributeValue(null, "y")?.toFloatOrNull() ?: 0f
+                            custPts.add(px to py)
+                        }
+                        "chart" -> if (inGraphicFrame) {
+                            chartRId = p.getAttributeValue(relNs, "id")
+                                ?: (0 until p.attributeCount).firstOrNull { p.getAttributeName(it) == "id" }?.let { p.getAttributeValue(it) }
+                        }
                             "prstGeom" -> if (inSpPr) {
                                 val prst = p.getAttributeValue(null, "prst") ?: "rect"
                                 shapePrstGeom = prst
@@ -1190,6 +1261,10 @@ object PptxCanvasEngine {
                             "bodyPr" -> if (inTxBody) {
                                 inBodyPr = true
                                 p.getAttributeValue(null, "anchor")?.let { curVerticalAnchor = it }
+                            p.getAttributeValue(null, "lIns")?.toFloatOrNull()?.let { padL = (it / 12700f).coerceIn(0f, 36f) }
+                            p.getAttributeValue(null, "tIns")?.toFloatOrNull()?.let { padT = (it / 12700f).coerceIn(0f, 36f) }
+                            p.getAttributeValue(null, "rIns")?.toFloatOrNull()?.let { padR = (it / 12700f).coerceIn(0f, 36f) }
+                            p.getAttributeValue(null, "bIns")?.toFloatOrNull()?.let { padB = (it / 12700f).coerceIn(0f, 36f) }
                             }
                             "normAutofit" -> if (inBodyPr) {
                                 p.getAttributeValue(null, "fontScale")?.toFloatOrNull()?.let {
@@ -1197,7 +1272,7 @@ object PptxCanvasEngine {
                                 }
                             }
                             "lstStyle" -> if (inTxBody) inLstStyle = true
-                            "p" -> if (inTxBody || inCell) {
+                            "p" -> if (inTxBody || inCell) {; curBuFont = ""
                                 inP = true; curRuns.clear(); curBullet = ""
                                 curPLvl = 0
                                 val phRect = phIdx?.let { placeholders["idx:$it"] } ?: phType?.let { placeholders["type:$it"] }
@@ -1229,9 +1304,10 @@ object PptxCanvasEngine {
                                     if (itAttr != null) pDefItalic = itAttr
                                 }
                             }
-                            "buChar" -> if (inP && !inCell) {
+                            "buFont" -> if (inP && !inCell) { curBuFont = p.getAttributeValue(null, "typeface") ?: "" }
+                        "buChar" -> if (inP && !inCell) {
                                 val ch = p.getAttributeValue(null, "char") ?: "•"
-                                curBullet = if (ch.isNotEmpty() && ch[0].code in 0xF000..0xF8FF) "• " else "$ch "
+                                val mapped = mapSymbolFont(curBuFont, ch); curBullet = "$mapped "
                             }
                             "buAutoNum" -> if (inP && !inCell) {
                                 autoNumCounters[curPLvl]++
@@ -1312,6 +1388,12 @@ object PptxCanvasEngine {
                             "grpSp" -> if (groupStack.isNotEmpty()) groupStack.removeAt(groupStack.lastIndex)
                             "xfrm", "txXfrm" -> inXfrm = false
                             "spPr" -> inSpPr = false
+                        "moveTo" -> if (inPath && custPts.isNotEmpty()) { custCmds.add(CustomPathCmd('M', custPts[0].first, custPts[0].second)); custSubCmd = ""; custPts.clear() }
+                        "lnTo" -> if (inPath && custPts.isNotEmpty()) { custCmds.add(CustomPathCmd('L', custPts[0].first, custPts[0].second)); custSubCmd = ""; custPts.clear() }
+                        "quadBezTo" -> if (inPath && custPts.size >= 2) { custCmds.add(CustomPathCmd('Q', custPts[0].first, custPts[0].second, custPts[1].first, custPts[1].second)); custSubCmd = ""; custPts.clear() }
+                        "cubicBezTo" -> if (inPath && custPts.size >= 3) { custCmds.add(CustomPathCmd('C', custPts[0].first, custPts[0].second, custPts[1].first, custPts[1].second, custPts[2].first, custPts[2].second)); custSubCmd = ""; custPts.clear() }
+                        "path" -> inPath = false
+                        "custGeom" -> inCustGeom = false
                             "ln" -> inLn = false
                             "srgbClr", "schemeClr" -> if (p.name == pendingColorTag) commitPendingColor()
                             "solidFill" -> inSolidFill = false
@@ -1327,7 +1409,7 @@ object PptxCanvasEngine {
                             "t" -> inTextTag = false
                             "r", "fld" -> {
                                 if ((inR || inFld) && inTxBody && curRunText.isNotEmpty()) {
-                                    val rt = if (curRunFont.contains("Wingdings", ignoreCase = true) && curRunText.toString() == "J") "☺" else curRunText.toString()
+                                    val rt = mapSymbolFont(curRunFont, curRunText.toString())
                                     curRuns.add(SlideRun(rt, curSize, curBold, curItalic, curColor, curUnderline, curStrike))
                                 }
                                 if (p.name == "r") inR = false else inFld = false
@@ -1410,7 +1492,12 @@ object PptxCanvasEngine {
                                                 verticalAnchor = anchor,
                                                 rotDeg = shapeRotDeg,
                                                 prstGeom = shapePrstGeom,
-                                                clipToShape = spBitmap != null && shapeKind != "rect"
+                                                clipToShape = spBitmap != null && shapeKind != "rect",
+                                    customPath = if (custCmds.isNotEmpty() && custPathW > 0f && custPathH > 0f) CustomPathSpec(custPathW, custPathH, custCmds.toList()) else null,
+                                    padLeftPt = padL,
+                                    padTopPt = padT,
+                                    padRightPt = padR,
+                                    padBottomPt = padB
                                             )
                                         )
                                     }
@@ -1525,6 +1612,24 @@ object PptxCanvasEngine {
                                             elements.addAll(smartElems)
                                             zCounter += smartElems.size
                                         }
+                                    } else if (chartRId != null && cx > 0L && cy > 0L) {
+                            val target = rels[chartRId]
+                            if (target != null) {
+                                val chart = parseChartXml(zipFile, target, theme)
+                                if (chart != null) {
+                                    val m = mapGroupRect(x.toDouble(), y.toDouble(), cx.toDouble(), cy.toDouble(), groupStack)
+                                    elements.add(
+                                        SlideElement(
+                                            xFrac = (m[0] / slideW).toFloat().coerceIn(0f, 0.98f),
+                                            yFrac = (m[1] / slideH).toFloat().coerceIn(0f, 0.98f),
+                                            wFrac = (m[2] / slideW).toFloat().coerceIn(0.05f, 1f),
+                                            hFrac = (m[3] / slideH).toFloat().coerceIn(0.05f, 1f),
+                                            chartData = chart,
+                                            zOrder = zCounter++
+                                        )
+                                    )
+                                }
+                            }
                                     }
                                 }
                                 inGraphicFrame = false
@@ -1537,6 +1642,95 @@ object PptxCanvasEngine {
         }
 
         return Triple(elements, zCounter, skippedMedia)
+    }
+
+    private fun parseChartXml(zipFile: ZipFile, chartPath: String, theme: Map<String, Color>): ChartData? {
+        val norm = when {
+            chartPath.startsWith("ppt/") -> chartPath
+            chartPath.startsWith("/ppt/") -> chartPath.removePrefix("/")
+            chartPath.startsWith("../") -> "ppt/" + chartPath.removePrefix("../")
+            else -> "ppt/charts/" + chartPath.substringAfterLast('/')
+        }
+        val entry = zipFile.getEntry(norm) ?: return null
+        return runCatching {
+            val xml = zipFile.getInputStream(entry).bufferedReader().use { it.readText() }
+            val p = Xml.newPullParser().apply { setInput(StringReader(xml)) }
+            var chartType = "bar"
+            var title = ""
+            val categories = mutableListOf<String>()
+            val series = mutableListOf<ChartSeries>()
+            var inTitle = false
+            var inSer = false
+            var inTx = false
+            var inCat = false
+            var inVal = false
+            var inPt = false
+            var curSerName = ""
+            var curSerColor: Color? = null
+            val curVals = mutableListOf<Double>()
+            val curCats = mutableListOf<String>()
+            val textBuf = StringBuilder()
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                when (ev) {
+                    XmlPullParser.START_TAG -> when (p.name) {
+                        "barChart" -> chartType = "bar"
+                        "barDir" -> if (p.getAttributeValue(null, "val") == "bar") chartType = "hbar"
+                        "lineChart" -> chartType = "line"
+                        "pieChart" -> chartType = "pie"
+                        "doughnutChart" -> chartType = "doughnut"
+                        "areaChart" -> chartType = "area"
+                        "title" -> if (!inSer) { inTitle = true; textBuf.clear() }
+                        "ser" -> { inSer = true; curSerName = ""; curSerColor = null; curVals.clear(); curCats.clear() }
+                        "tx" -> if (inSer) { inTx = true; textBuf.clear() }
+                        "cat" -> if (inSer) { inCat = true; curCats.clear() }
+                        "val" -> if (inSer) { inVal = true }
+                        "pt" -> if (inCat || inVal) { inPt = true; textBuf.clear() }
+                        "srgbClr" -> if (inSer && curSerColor == null) {
+                            val hex = p.getAttributeValue(null, "val")
+                            if (hex != null && hex.length == 6) {
+                                curSerColor = runCatching { Color(android.graphics.Color.parseColor("#$hex")) }.getOrNull()
+                            }
+                        }
+                        "schemeClr" -> if (inSer && curSerColor == null) {
+                            val key = p.getAttributeValue(null, "val")
+                            if (key != null) curSerColor = theme[key]
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inTitle || inTx || inPt) textBuf.append(p.text ?: "")
+                    }
+                    XmlPullParser.END_TAG -> when (p.name) {
+                        "title" -> if (inTitle) {
+                            val t = textBuf.toString().trim()
+                            if (t.isNotEmpty()) title = t
+                            inTitle = false
+                        }
+                        "tx" -> if (inTx) {
+                            curSerName = textBuf.toString().trim()
+                            inTx = false
+                        }
+                        "pt" -> if (inPt) {
+                            val t = textBuf.toString().trim()
+                            if (inCat) curCats.add(t)
+                            else if (inVal) t.toDoubleOrNull()?.let { curVals.add(it) }
+                            inPt = false
+                        }
+                        "cat" -> if (inCat) {
+                            if (categories.isEmpty() && curCats.isNotEmpty()) categories.addAll(curCats)
+                            inCat = false
+                        }
+                        "val" -> inVal = false
+                        "ser" -> if (inSer) {
+                            if (curVals.isNotEmpty()) series.add(ChartSeries(curSerName, curVals.toList(), curSerColor))
+                            inSer = false
+                        }
+                    }
+                }
+                ev = p.next()
+            }
+            if (series.isEmpty()) null else ChartData(chartType, title, categories, series)
+        }.getOrNull()
     }
 
     private fun parseSmartArtDrawing(
@@ -1761,7 +1955,7 @@ object PptxCanvasEngine {
                             "t" -> inTextTag = false
                             "r" -> {
                                 if (inR && curRunText.isNotEmpty()) {
-                                    val rt = if (curRunFont.contains("Wingdings", ignoreCase = true) && curRunText.toString() == "J") "☺" else curRunText.toString()
+                                    val rt = mapSymbolFont(curRunFont, curRunText.toString())
                                     curRuns.add(SlideRun(rt, curSize, curBold, curItalic, curColor))
                                 }
                                 inR = false
@@ -1857,12 +2051,106 @@ object PptxCanvasEngine {
         }
     }
 
+    private fun mapSymbolFont(fontName: String, raw: String): String {
+        val f = fontName.lowercase()
+        val isWing = f.contains("wingding") || f.contains("webding")
+        val isSym = f == "symbol" || f.contains("symbol")
+        if (!isWing && !isSym) return raw
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            val c = if (ch.code in 0xF000..0xF0FF) (ch.code - 0xF000).toChar() else ch
+            val mapped = if (isWing) {
+                when (c) {
+                    'ü', '\u00FC' -> "✓"
+                    'þ', '\u00FE' -> "☑"
+                    'û', '\u00FB' -> "✗"
+                    'ý', '\u00FD' -> "☒"
+                    '§', '\u00A7' -> "▪"
+                    'n' -> "■"
+                    'o' -> "❏"
+                    'p' -> "❑"
+                    'q' -> "❑"
+                    'r' -> "❒"
+                    'l' -> "●"
+                    'm' -> "○"
+                    'v' -> "❖"
+                    'w' -> "◆"
+                    'u' -> "◆"
+                    'Ø', '\u00D8' -> "➢"
+                    'à', '\u00E0' -> "➔"
+                    'ß', '\u00DF' -> "⬅"
+                    'á', '\u00E1' -> "⬆"
+                    'â', '\u00E2' -> "⬇"
+                    'è', '\u00E8' -> "➔"
+                    'ê', '\u00EA' -> "➔"
+                    'ð', '\u00F0' -> "➔"
+                    'J' -> "☺"
+                    'K' -> "😐"
+                    'L' -> "☹"
+                    '*' -> "✉"
+                    '(' -> "☎"
+                    '«', '\u00AB' -> "★"
+                    '¨', '\u00A8' -> "□"
+                    '-' -> "–"
+                    else -> "•"
+                }
+            } else {
+                when (c) {
+                    '·', '\u00B7' -> "•"
+                    '-' -> "–"
+                    '®', '\u00AE' -> "→"
+                    '¬', '\u00AC' -> "←"
+                    '­', '\u00AD' -> "↑"
+                    '¯', '\u00AF' -> "↓"
+                    'Þ', '\u00DE' -> "⇒"
+                    '£', '\u00A3' -> "≤"
+                    '³', '\u00B3' -> "≥"
+                    '¹', '\u00B9' -> "≠"
+                    '»', '\u00BB' -> "≈"
+                    '±', '\u00B1' -> "±"
+                    '´', '\u00B4' -> "×"
+                    '¸', '\u00B8' -> "÷"
+                    '¥', '\u00A5' -> "∞"
+                    'a' -> "α"
+                    'b' -> "β"
+                    'g' -> "γ"
+                    'd' -> "δ"
+                    'm' -> "μ"
+                    'p' -> "π"
+                    's' -> "σ"
+                    'W' -> "Ω"
+                    'D' -> "Δ"
+                    'S' -> "Σ"
+                    else -> c.toString()
+                }
+            }
+            sb.append(mapped)
+        }
+        return sb.toString()
+    }
+
     private fun cleanPua(s: String): String {
         val sb = StringBuilder(s.length)
         for (ch in s) {
-            if (ch == '\uF04A') sb.append("☺")
-            else if (ch.code in 0xF000..0xF8FF) sb.append("• ")
-            else if (ch.code >= 32 || ch == '\t') sb.append(ch)
+          when (ch.code) {
+                0xF0FC -> sb.append("✓")
+                0xF0FE -> sb.append("☑")
+                0xF0FB -> sb.append("✗")
+                0xF0A7 -> sb.append("▪")
+                0xF06E -> sb.append("■")
+                0xF06C -> sb.append("●")
+                0xF06F -> sb.append("❏")
+                0xF071 -> sb.append("❑")
+                0xF076 -> sb.append("❖")
+                0xF0D8 -> sb.append("➢")
+                0xF0E0 -> sb.append("➔")
+                0xF0B7 -> sb.append("•")
+                0xF02D -> sb.append("–")
+                0xF0A8 -> sb.append("□")
+                0xF04A -> sb.append("☺")
+                in 0xF000..0xF8FF -> sb.append("•")
+                else -> if (ch.code >= 32 || ch == '\t') sb.append(ch)
+          }
         }
         return sb.toString()
     }
