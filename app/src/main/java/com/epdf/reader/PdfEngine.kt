@@ -9,6 +9,10 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import io.legere.pdfiumandroid.PdfiumCore
+import io.legere.pdfiumandroid.PdfDocument as PdfiumDoc
+import io.legere.pdfiumandroid.api.AlreadyClosedBehavior
+import io.legere.pdfiumandroid.api.Config
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -53,6 +57,10 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
     // Lazy single persistent PDDocument opened ONLY when user long-presses, searches, or copies text
     private var pdfBoxDoc: PDDocument? = null
     private var pdfBoxFailed = false
+    private var pdfiumCore: PdfiumCore? = null
+private var pdfiumPfd: ParcelFileDescriptor? = null
+private var pdfiumDoc: PdfiumDoc? = null
+private var pdfiumFailed = false
     private val wordCache = LruCache<Int, List<PdfWordBox>>(24)
     private val ratioCache = java.util.concurrent.ConcurrentHashMap<Int, Float>()
     fun getCachedPreviewPage(pageIndex: Int): Bitmap? = previewCache.get(pageIndex)
@@ -149,6 +157,8 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
             }
         }
     }
+    private fun ensurePdfiumDoc(): PdfiumDoc? { if (pdfiumFailed) return null; if (pdfiumDoc == null) { runCatching { val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY); val core = PdfiumCore(appContext, Config(alreadyClosedBehavior = AlreadyClosedBehavior.IGNORE)); val doc = core.newDocument(pfd); pdfiumPfd = pfd; pdfiumCore = core; pdfiumDoc = doc }.onFailure { pdfiumFailed = true } }; return pdfiumDoc }
+    private fun extractWordsWithPdfium(doc: PdfiumDoc, pageIndex: Int): List<PdfWordBox> { val result = mutableListOf<PdfWordBox>(); doc.openPage(pageIndex)?.use { page -> page.openTextPage().use { tp -> val charCount = tp.textPageCountChars(); if (charCount <= 0) return emptyList(); val fullText = tp.textPageGetText(0, charCount) ?: return emptyList(); val n = minOf(charCount, fullText.length); var i = 0; var lineIdx = 0; var prevY = Float.NaN; while (i < n) { while (i < n && (fullText[i].isWhitespace() || fullText[i] == '\u00A0' || fullText[i] == '\u200B')) { if (fullText[i] == '\n' || fullText[i] == '\r') lineIdx++; i++ }; if (i >= n) break; val start = i; while (i < n && !fullText[i].isWhitespace() && fullText[i] != '\u00A0' && fullText[i] != '\u200B') i++; val word = fullText.substring(start, i).trim(); if (word.isEmpty()) continue; val rectCount = tp.textPageCountRects(start, i - start); val r = if (rectCount > 0) tp.textPageGetRect(0) else tp.textPageGetCharBox(start); if (r != null) { val p1 = page.mapPageCoordsToDevice(0, 0, 10000, 10000, 0, r.left.toDouble(), r.top.toDouble()); val p2 = page.mapPageCoordsToDevice(0, 0, 10000, 10000, 0, r.right.toDouble(), r.bottom.toDouble()); val minX = minOf(p1.x, p2.x) / 10000f; val maxX = maxOf(p1.x, p2.x) / 10000f; val minY = minOf(p1.y, p2.y) / 10000f; val maxY = maxOf(p1.y, p2.y) / 10000f; if (maxX > minX && maxY > minY) { if (!prevY.isNaN() && kotlin.math.abs(minY - prevY) > 0.012f) lineIdx++; prevY = minY; result.add(PdfWordBox(text = word, xFrac = minX.coerceIn(0f, 0.99f), yFrac = minY.coerceIn(0f, 0.99f), wFrac = (maxX - minX).coerceIn(0.008f, 1f), hFrac = (maxY - minY).coerceIn(0.008f, 0.25f), lineIndex = lineIdx)) } } } } }; return result }
 
     private fun ensurePdfBoxDoc(): PDDocument? {
         if (pdfBoxFailed) return null
@@ -173,7 +183,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
         }
         return pdfBoxDoc
     }
-    suspend fun warmUpPdfBox() { withContext(Dispatchers.IO) { textMutex.withLock { ensurePdfBoxDoc() } } }
+    suspend fun warmUpPdfBox() { withContext(Dispatchers.IO) { textMutex.withLock { ensurePdfiumDoc() } } }
     
     suspend fun getPageWords(pageIndex: Int): List<PdfWordBox> {
         if (pageIndex !in 0 until pageCount) return emptyList()
@@ -183,6 +193,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
             wordCache.get(pageIndex)?.let { return@withContext it }
             textMutex.withLock {
                 wordCache.get(pageIndex)?.let { return@withLock it }
+                val fDoc = ensurePdfiumDoc(); if (fDoc != null) { val fWords = runCatching { extractWordsWithPdfium(fDoc, pageIndex) }.getOrDefault(emptyList()); if (fWords.isNotEmpty()) { wordCache.put(pageIndex, fWords); return@withLock fWords } }
                 val doc = ensurePdfBoxDoc() ?: return@withLock emptyList()
                 val res = runCatching { extractWordsFromDoc(doc, pageIndex + 1) }
                 if (res.isSuccess) {
@@ -284,6 +295,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                     normTr(cachedWords.joinToString(" ") { it.text })
                 } else {
                     val rawText = textMutex.withLock {
+                        val fDoc = ensurePdfiumDoc(); if (fDoc != null) { return@withLock runCatching { fDoc.openPage(p)?.use { page -> page.openTextPage().use { tp -> val c = tp.textPageCountChars(); if (c > 0) tp.textPageGetText(0, c) ?: "" else "" } } ?: "" }.getOrDefault("") }
                         val doc = ensurePdfBoxDoc() ?: return@withLock ""
                         runCatching {
                             fastStripper.startPage = p + 1
@@ -415,6 +427,11 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
         fastCache.evictAll()
         hdCache.evictAll()
         wordCache.evictAll()
+    runCatching { pdfiumDoc?.close() }
+pdfiumDoc = null
+runCatching { pdfiumPfd?.close() }
+pdfiumPfd = null
+pdfiumCore = null
         runCatching { pdfBoxDoc?.close() }
         pdfBoxDoc = null
         runCatching { renderer.close() }
