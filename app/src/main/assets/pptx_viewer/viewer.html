@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+  <title>Engin PDF Sunum</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background: #EEF0F4;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    #pptx-container {
+      width: 100%;
+      padding: 12px 10px 84px 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    #pptx-container > * {
+      max-width: 100% !important;
+    }
+    .pptx-slide-wrapper,
+    .pptx-list-item,
+    [data-slide-index] {
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+      border-radius: 6px;
+      overflow: hidden;
+      background: #FFFFFF;
+    }
+  </style>
+</head>
+<body>
+  <div id="pptx-container"></div>
+  <script type="module">
+    import { PptxViewer, RECOMMENDED_ZIP_LIMITS } from './aiden0z-pptx-renderer.browser.es.js';
+
+    const container = document.getElementById('pptx-container');
+    let viewer = null;
+    let totalSlides = 0;
+    let lastReportedSlide = -1;
+    let rafPending = false;
+
+    function getSlideElements() {
+      let els = container.querySelectorAll('[data-slide-index]');
+      if (!els || els.length === 0) {
+        els = container.querySelectorAll('.pptx-slide-wrapper, .pptx-list-item, section');
+      }
+      if (!els || els.length === 0) {
+        els = container.children;
+      }
+      return Array.from(els);
+    }
+
+    function reportCurrentSlide() {
+      rafPending = false;
+      const els = getSlideElements();
+      const count = totalSlides || els.length;
+      if (count <= 0 || els.length === 0) return;
+
+      const viewportMid = window.innerHeight * 0.35;
+      let bestIdx = 1;
+      let bestDist = Infinity;
+
+      for (let i = 0; i < els.length; i++) {
+        const rect = els[i].getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        const center = rect.top + rect.height * 0.5;
+        const dist = Math.abs(center - viewportMid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          const attrIdx = els[i].getAttribute('data-slide-index');
+          bestIdx = attrIdx !== null ? (parseInt(attrIdx, 10) + 1) : (i + 1);
+        }
+      }
+      if (bestIdx < 1) bestIdx = 1;
+      if (bestIdx > count) bestIdx = count;
+
+      if (bestIdx !== lastReportedSlide) {
+        lastReportedSlide = bestIdx;
+        if (window.AndroidBridge && window.AndroidBridge.onSlideChanged) {
+          window.AndroidBridge.onSlideChanged(bestIdx, count);
+        }
+      }
+    }
+
+    function scheduleSlideCheck() {
+      if (!rafPending) {
+        rafPending = true;
+        requestAnimationFrame(reportCurrentSlide);
+      }
+    }
+
+    window.addEventListener('scroll', scheduleSlideCheck, { passive: true });
+    window.addEventListener('resize', scheduleSlideCheck, { passive: true });
+
+    window.addEventListener('pagehide', () => {
+      try {
+        if (viewer && typeof viewer.destroy === 'function') viewer.destroy();
+        else if (viewer && typeof viewer.dispose === 'function') viewer.dispose();
+      } catch (_) {}
+    });
+
+    async function loadDeck() {
+      try {
+        const resp = await fetch('/pptx/deck.pptx', { cache: 'no-store' });
+        if (!resp.ok) {
+          throw new Error('Sunum dosyası okunamadı (HTTP ' + resp.status + ')');
+        }
+        const buffer = await resp.arrayBuffer();
+        viewer = await PptxViewer.open(buffer, container, {
+          zipLimits: RECOMMENDED_ZIP_LIMITS,
+          externalMedia: 'block',
+          lazySlides: true,
+          lazyMedia: true,
+          listOptions: {
+            windowed: true,
+            batchSize: 4,
+            initialSlides: 4,
+            overscanViewport: 1.5,
+          },
+        });
+
+        totalSlides =
+          (typeof viewer.slideCount === 'number' && viewer.slideCount > 0)
+            ? viewer.slideCount
+            : (typeof viewer.getSlideCount === 'function' ? viewer.getSlideCount() : getSlideElements().length);
+
+        if (window.AndroidBridge && window.AndroidBridge.onLoaded) {
+          window.AndroidBridge.onLoaded(totalSlides || 1);
+        }
+        setTimeout(reportCurrentSlide, 150);
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : String(err);
+        if (window.AndroidBridge && window.AndroidBridge.onError) {
+          window.AndroidBridge.onError(msg);
+        }
+      }
+    }
+
+    loadDeck();
+  </script>
+</body>
+</html>
