@@ -56,8 +56,8 @@ jobs:
           mkdir -p app/src/main/assets/pptx_viewer/vendor /tmp/wmf-pkg /tmp/utif-pkg /tmp/jszip-pkg
           npm pack wmf-emf-renderer@latest --pack-destination /tmp/wmf-pkg
           tar -xzf /tmp/wmf-pkg/*.tgz -C /tmp/wmf-pkg
-          WMF_MJS=$(find /tmp/wmf-pkg/package -maxdepth 2 -name "*.mjs" | head -n 1)
-          cp "$WMF_MJS" app/src/main/assets/pptx_viewer/vendor/wmf-emf-renderer.mjs
+          WMF_ENTRY=$(node -e "const p=require('/tmp/wmf-pkg/package/package.json'); console.log('/tmp/wmf-pkg/package/' + (p.module || p.main || 'index.js'))")
+          npx --yes esbuild "$WMF_ENTRY" --bundle --format=esm --platform=browser --minify --outfile=app/src/main/assets/pptx_viewer/vendor/wmf-emf-renderer.mjs
           npm pack utif@3.1.0 --pack-destination /tmp/utif-pkg
           tar -xzf /tmp/utif-pkg/*.tgz -C /tmp/utif-pkg
           cp /tmp/utif-pkg/package/UTIF.js app/src/main/assets/pptx_viewer/vendor/UTIF.js
