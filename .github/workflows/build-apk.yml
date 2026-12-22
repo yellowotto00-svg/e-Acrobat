@@ -30,11 +30,23 @@ jobs:
 
       - name: Offline PPTX motorunu indir
         run: |
-          mkdir -p app/src/main/assets/pptx_viewer /tmp/pptx-pkg
+          mkdir -p app/src/main/assets/pptx_viewer/fonts /tmp/pptx-pkg /tmp/font-carlito /tmp/font-cond
           npm pack @aiden0z/pptx-renderer@latest --pack-destination /tmp/pptx-pkg
           tar -xzf /tmp/pptx-pkg/*.tgz -C /tmp/pptx-pkg
           cp /tmp/pptx-pkg/package/dist/aiden0z-pptx-renderer.browser.es.js app/src/main/assets/pptx_viewer/aiden0z-pptx-renderer.browser.es.js
-          ls -lh app/src/main/assets/pptx_viewer/aiden0z-pptx-renderer.browser.es.js
+          npm pack @fontsource/carlito@latest --pack-destination /tmp/font-carlito
+          tar -xzf /tmp/font-carlito/*.tgz -C /tmp/font-carlito
+          cp /tmp/font-carlito/package/files/carlito-latin-400-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          cp /tmp/font-carlito/package/files/carlito-latin-ext-400-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          cp /tmp/font-carlito/package/files/carlito-latin-700-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          cp /tmp/font-carlito/package/files/carlito-latin-ext-700-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          npm pack @fontsource/roboto-condensed@latest --pack-destination /tmp/font-cond
+          tar -xzf /tmp/font-cond/*.tgz -C /tmp/font-cond
+          cp /tmp/font-cond/package/files/roboto-condensed-latin-400-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          cp /tmp/font-cond/package/files/roboto-condensed-latin-ext-400-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          cp /tmp/font-cond/package/files/roboto-condensed-latin-700-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          cp /tmp/font-cond/package/files/roboto-condensed-latin-ext-700-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
+          ls -lh app/src/main/assets/pptx_viewer/ app/src/main/assets/pptx_viewer/fonts/
 
       - name: Debug APK derle
         run: gradle assembleDebug --stacktrace
