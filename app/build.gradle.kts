@@ -11,8 +11,8 @@ android {
         applicationId = "com.epdf.reader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 28
-        versionName = "28.0.0"
+        versionCode = 29
+        versionName = "29.0.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
