@@ -231,6 +231,18 @@ class MainActivity : ComponentActivity() {
 
     private fun captureIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val directPath = intent.getStringExtra(OpenDocumentActivity.EXTRA_DIRECT_LOCAL_PATH)
+        if (!directPath.isNullOrBlank()) {
+            val f = File(directPath)
+            if (f.exists() && f.length() > 0L) {
+                val name = intent.getStringExtra(OpenDocumentActivity.EXTRA_DIRECT_DISPLAY_NAME) ?: f.name
+                val mime = intent.getStringExtra(OpenDocumentActivity.EXTRA_DIRECT_MIME)
+                seqCounter++
+                pendingImportState.value = PendingImport(seqCounter, f, null, null, name, detectDocType(name, mime), f.length())
+                intent.removeExtra(OpenDocumentActivity.EXTRA_DIRECT_LOCAL_PATH)
+                return
+            }
+        }
         val isSupported = intent.action == Intent.ACTION_VIEW ||
             intent.action == Intent.ACTION_SEND ||
             intent.action == Intent.ACTION_EDIT ||
