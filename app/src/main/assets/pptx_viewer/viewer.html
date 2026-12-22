@@ -63,19 +63,26 @@
       font-weight: 500;
       color: #475569;
     }
-    #pptx-container {
+    /* Outer shell owns horizontal padding so #pptx-container.clientWidth matches exact slide width */
+    #viewer-shell {
       width: 100%;
       padding: 10px 8px 84px 8px;
+    }
+    #pptx-container {
+      width: 100%;
+      padding: 0;
+      margin: 0;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 12px;
     }
     #pptx-container > * {
+      position: relative;
       max-width: 100% !important;
       contain: layout style;
     }
-    /* PowerPoint tables always expand vertically to show every row (never clip bottom rows) */
+    /* PowerPoint tables always expand vertically to show every row */
     #pptx-container table {
       height: auto !important;
       border-collapse: collapse;
@@ -93,18 +100,53 @@
       height: auto !important;
       overflow: visible !important;
     }
+    .epdf-video-btn {
+      position: absolute;
+      bottom: 10px;
+      right: 10px;
+      z-index: 9999;
+      background: rgba(217, 119, 6, 0.94);
+      color: #FFFFFF;
+      border: none;
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
   <div id="status">Sunum hazırlanıyor...</div>
-  <div id="pptx-container"></div>
+  <div id="viewer-shell">
+    <div id="pptx-container"></div>
+  </div>
   <script type="module">
     const statusEl = document.getElementById('status');
     const container = document.getElementById('pptx-container');
+    const params = new URLSearchParams(window.location.search);
+    const videoSlideSet = new Set(
+      (params.get('vs') || '')
+        .split(',')
+        .map((s) => parseInt(s.trim(), 10))
+        .filter((n) => !Number.isNaN(n) && n > 0)
+    );
+
+    const PUA_MAP = {
+      '\uF0E0': '→', '\uF0AE': '→', '\uF0E8': '→', '\uF0DC': '→', '\uF0D8': '➢',
+      '\uF0DF': '←', '\uF0AC': '←', '\uF0E7': '←',
+      '\uF0E1': '↑', '\uF0AD': '↑', '\uF0E2': '↓', '\uF0AF': '↓',
+      '\uF0B7': '•', '\uF0A7': '▪', '\uF076': '❖', '\uF0FC': '✓', '\uF0FB': '✗',
+      '\uF06E': '■', '\uF06F': '□', '\uF0A8': '◇', '\uF075': '◆'
+    };
+    const PUA_REGEX = /[\uF000-\uF0FF]/g;
+
     let viewer = null;
     let totalSlides = 0;
     let lastReportedSlide = -1;
     let observer = null;
+    let domObserver = null;
 
     function getSlideElements() {
       let els = container.querySelectorAll('[data-slide-index]');
@@ -115,6 +157,46 @@
         els = container.children;
       }
       return Array.from(els);
+    }
+
+    function fixPuaTextNodes(root) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.nodeValue && PUA_REGEX.test(node.nodeValue)) {
+          node.nodeValue = node.nodeValue.replace(PUA_REGEX, (ch) => PUA_MAP[ch] || '→');
+        }
+      }
+    }
+
+    function enhanceSlides() {
+      const els = getSlideElements();
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
+        const attrIdx = el.getAttribute('data-slide-index');
+        const slideNum = attrIdx !== null ? (parseInt(attrIdx, 10) + 1) : (i + 1);
+        fixPuaTextNodes(el);
+
+        if (videoSlideSet.has(slideNum) && !el.querySelector('.epdf-video-btn')) {
+          const btn = document.createElement('button');
+          btn.className = 'epdf-video-btn';
+          btn.type = 'button';
+          btn.textContent = '▶ Videoyu Oynat';
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            console.log('EPDF_PLAY_VIDEO:' + slideNum);
+          });
+          el.appendChild(btn);
+
+          el.querySelectorAll('video').forEach((v) => {
+            v.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              console.log('EPDF_PLAY_VIDEO:' + slideNum);
+            });
+          });
+        }
+      }
     }
 
     function setupSlideObserver() {
@@ -147,11 +229,17 @@
       }, { threshold: [0.15, 0.4, 0.7] });
 
       for (const el of els) observer.observe(el);
+
+      if (domObserver) domObserver.disconnect();
+      domObserver = new MutationObserver(() => enhanceSlides());
+      domObserver.observe(container, { childList: true, subtree: true });
+      enhanceSlides();
     }
 
     window.addEventListener('pagehide', () => {
       try {
         if (observer) observer.disconnect();
+        if (domObserver) domObserver.disconnect();
         if (viewer && typeof viewer.destroy === 'function') viewer.destroy();
         else if (viewer && typeof viewer.dispose === 'function') viewer.dispose();
       } catch (_) {}
@@ -186,9 +274,9 @@
           },
           listOptions: {
             windowed: true,
-            batchSize: 6,
-            initialSlides: 6,
-            overscanViewport: 2.5,
+            batchSize: 3,
+            initialSlides: 3,
+            overscanViewport: 2.0,
           },
         };
 
@@ -201,7 +289,7 @@
             : (typeof viewer.getSlideCount === 'function' ? viewer.getSlideCount() : getSlideElements().length);
 
         console.log('EPDF_SLIDE:1/' + (totalSlides || 1));
-        setTimeout(setupSlideObserver, 250);
+        setTimeout(setupSlideObserver, 200);
       } catch (err) {
         const msg = (err && err.message) ? err.message : String(err);
         statusEl.style.display = 'block';
