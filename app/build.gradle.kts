@@ -6,13 +6,13 @@ plugins {
 
 android {
     namespace = "com.epdf.reader"
-   compileSdk = 34
+    compileSdk = 34
     defaultConfig {
         applicationId = "com.epdf.reader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 19
-        versionName = "19.0.0"
+        versionCode = 20
+        versionName = "20.0.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -57,4 +57,4 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("net.sourceforge.jexcelapi:jxl:2.6.12") { exclude(group = "log4j", module = "log4j") }
-   }
+}
