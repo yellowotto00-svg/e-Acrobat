@@ -159,10 +159,10 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                 }
             }
             val loaded = runCatching {
-                if (file.length() < 40L * 1024L * 1024L) {
-                    PDDocument.load(file)
+                if (file.length() < 96L * 1024L * 1024L) {
+                    PDDocument.load(file, MemoryUsageSetting.setupMixed(96L * 1024L * 1024L))
                 } else {
-                    PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+                    PDDocument.load(file, MemoryUsageSetting.setupMixed(64L * 1024L * 1024L))
                 }
             }
             if (loaded.isSuccess) {
@@ -265,7 +265,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
             val start = startPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             val order = (start until pageCount).toList() + (0 until start).toList()
             val fastStripper = PDFTextStripper().apply {
-                sortByPosition = true
+                sortByPosition = false
             }
             var scanned = 0
 
@@ -335,6 +335,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                 if (scanned % 10 == 0 || scanned == pageCount) {
                     onProgress?.invoke(scanned, pageCount)
                 }
+                kotlinx.coroutines.yield()
             }
             hits
         }
