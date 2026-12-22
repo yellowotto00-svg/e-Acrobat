@@ -47,7 +47,13 @@ jobs:
           cp /tmp/font-cond/package/files/roboto-condensed-latin-700-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
           cp /tmp/font-cond/package/files/roboto-condensed-latin-ext-700-normal.woff2 app/src/main/assets/pptx_viewer/fonts/
           ls -lh app/src/main/assets/pptx_viewer/ app/src/main/assets/pptx_viewer/fonts/
-
+          mkdir -p app/src/main/assets/pptx_viewer/pdfjs /tmp/pdfjs-pkg
+          npm pack pdfjs-dist@4.10.38 --pack-destination /tmp/pdfjs-pkg
+          tar -xzf /tmp/pdfjs-pkg/*.tgz -C /tmp/pdfjs-pkg
+          cp /tmp/pdfjs-pkg/package/build/pdf.min.mjs app/src/main/assets/pptx_viewer/pdfjs/
+          cp /tmp/pdfjs-pkg/package/build/pdf.worker.min.mjs app/src/main/assets/pptx_viewer/pdfjs/
+          ls -lh app/src/main/assets/pptx_viewer/pdfjs/
+          
       - name: Debug APK derle
         run: gradle assembleDebug --stacktrace
 
