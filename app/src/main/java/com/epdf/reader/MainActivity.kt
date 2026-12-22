@@ -565,7 +565,21 @@ private fun EPdfApp(pendingImport: PendingImport?, onPendingConsumed: () -> Unit
     if (opened != null) {
         val file = File(opened.localPath)
         when (opened.type) {
-            DocType.PDF -> PdfViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
+            DocType.PDF -> {
+                val pdfLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+                ) {
+                    activeDoc = null
+                }
+                LaunchedEffect(opened.localPath) {
+                    val intent = Intent(context, JetpackPdfActivity::class.java).apply {
+                        putExtra(JetpackPdfActivity.EXTRA_FILE_PATH, file.absolutePath)
+                        putExtra(JetpackPdfActivity.EXTRA_FILE_NAME, opened.name)
+                    }
+                    pdfLauncher.launch(intent)
+                }
+                Box(Modifier.fillMaxSize().background(Color(0xFF1A1D24)))
+            }
             DocType.EXCEL -> ExcelViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
             DocType.SLIDE -> SlideViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
             else -> WordViewerScreen(file, opened.name, { activeDoc = null }, { shareDoc(opened) })
