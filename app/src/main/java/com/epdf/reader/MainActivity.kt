@@ -1248,7 +1248,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var offsetY by remember { mutableFloatStateOf(0f) }
     var showJumpDialog by remember { mutableStateOf(false) }
 
-    val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(8) }
+    val slideCache = remember(file.absolutePath) { LruCache<Int, PositionedSlide>(20) }
 
     DisposableEffect(file.absolutePath) {
         if (!fileName.lowercase().endsWith(".pptx")) {
@@ -1321,7 +1321,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                 val pan = event.calculatePan()
                                 val maxX = screenWidthPx * (scale - 1f) * 0.55f
                                 offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                                if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 0.8f) event.changes.forEach { it.consume() }
+                                if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f) event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
                     }
