@@ -1355,24 +1355,24 @@ object PptxCanvasEngine {
         return runCatching { Color(android.graphics.Color.parseColor("#$hex")) }.getOrNull()
     }
 
-    private fun findZipEntryCaseInsensitive(zipFile: ZipFile, target: String): ZipEntry? { findZipEntryCaseInsensitive(zipFile, target)?.let { return it }; val norm = target.trimStart('/'); zipFile.getEntry(norm)?.let { return it }; val entries = zipFile.entries(); while (entries.hasMoreElements()) { val e = entries.nextElement(); if (e.name.equals(norm, ignoreCase = true)) return e }; return null }
+    private fun findZipEntryCaseInsensitive(zipFile: ZipFile, target: String): ZipEntry? { zipFile.getEntry(target)?.let { return it }; val norm = target.trimStart('/'); zipFile.getEntry(norm)?.let { return it }; val entries = zipFile.entries(); while (entries.hasMoreElements()) { val e = entries.nextElement(); if (e.name.equals(norm, ignoreCase = true)) return e }; return null }
 
     private fun applySrcRectCrop(bmp: Bitmap, srcL: Int, srcT: Int, srcR: Int, srcB: Int): Bitmap { val l = srcL / 100000f; val t = srcT / 100000f; val r = srcR / 100000f; val b = srcB / 100000f; if (l < 0f || t < 0f || r < 0f || b < 0f || (l + r) >= 0.92f || (t + b) >= 0.92f) return bmp; if (srcL <= 0 && srcT <= 0 && srcR <= 0 && srcB <= 0) return bmp; val cropX = (bmp.width * (srcL / 100000.0)).toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0)); val cropY = (bmp.height * (srcT / 100000.0)).toInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0)); val cropW = (bmp.width - cropX - (bmp.width * (srcR / 100000.0)).toInt()).coerceIn(1, (bmp.width - cropX).coerceAtLeast(1)); val cropH = (bmp.height - cropY - (bmp.height * (srcB / 100000.0)).toInt()).coerceIn(1, (bmp.height - cropY).coerceAtLeast(1)); return if (cropX == 0 && cropY == 0 && cropW == bmp.width && cropH == bmp.height) bmp else runCatching { Bitmap.createBitmap(bmp, cropX, cropY, cropW, cropH) }.getOrDefault(bmp) }
 
     fun renderDeckToHtml(file: File, maxSlides: Int = 100): String {
         val sb = StringBuilder()
-        sb.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>*{box-sizing:border-box}body{margin:0;background:#111827;font-family:sans-serif;padding:16px}.slide{position:relative;width:100%;max-width:1280px;aspect-ratio:16/9;margin:0 auto 24px;overflow:hidden;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.35)}.el{position:absolute;overflow:hidden;user-select:text;-webkit-user-select:text}.el img{width:100%;height:100%;object-fit:fill;display:block}.el p{margin:0 0 4px;line-height:1.25}.arrow{position:absolute;inset:0;width:100%;height:100%}</style></head><body>")
+        sb.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>*{box-sizing:border-box}body{margin:0;background:#111827;font-family:sans-serif;padding:16px}.slide{position:relative;width:100%;max-width:1280px;margin:0 auto 24px;overflow:hidden;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.35)}.el{position:absolute;overflow:hidden;user-select:text;-webkit-user-select:text}.el img{width:100%;height:100%;object-fit:fill;display:block}.el p{margin:0 0 4px;line-height:1.25}.arrow{position:absolute;inset:0;width:100%;height:100%}</style></head><body>")
         fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         fun cssColor(c: Color): String { val a = (c.alpha * 255).toInt().coerceIn(0, 255); val r = (c.red * 255).toInt().coerceIn(0, 255); val g = (c.green * 255).toInt().coerceIn(0, 255); val b = (c.blue * 255).toInt().coerceIn(0, 255); return "rgba(" + r + "," + g + "," + b + "," + (a / 255f) + ")" }
         ZipFile(file).use { zip ->
-            val size = readSlideSize(zip)
+            val size = readSlideSize(zip); val slideRatioCss = String.format(java.util.Locale.US, "%.4f", size.first.toDouble().coerceAtLeast(1.0) / size.second.toDouble().coerceAtLeast(1.0))
             val nums = ArrayList<Int>()
             val entries = zip.entries()
             while (entries.hasMoreElements()) { val nm = entries.nextElement().name; if (nm.startsWith("ppt/slides/slide", true) && nm.endsWith(".xml", true)) { nm.substring(16, nm.length - 4).toIntOrNull()?.let { nums.add(it) } } }
             nums.sort()
             for (n in nums.take(maxSlides.coerceAtLeast(1))) {
                 val slide = loadSlide(zip, n, size.first, size.second)
-                sb.append("<section class=\"slide\" data-slide=\"" + slide.slideNumber + "\" style=\"background:" + cssColor(slide.backgroundColor) + ";\">")
+                sb.append("<section class=\"slide\" data-slide=\"" + slide.slideNumber + "\" style=\"aspect-ratio:" + slideRatioCss + ";background:" + cssColor(slide.backgroundColor) + ";\">")
                 slide.backgroundBitmap?.let { bmp -> val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 90, os); val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP); sb.append("<img src=\"data:image/png;base64," + b64 + "\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;\" alt=\"\"/>") }
                 for (el in slide.elements.sortedBy { it.zOrder }) {
                     val rot = if (el.rotDeg != 0f) "transform:rotate(" + el.rotDeg + "deg);transform-origin:center center;" else ""
@@ -1394,7 +1394,7 @@ object PptxCanvasEngine {
                         }
                         sb.append("</p>")
                     }
-                    sb.append("</div>")
+                    if (el.tableRows.isNotEmpty()) { sb.append("<table style=\"width:100%;height:100%;border-collapse:collapse;font-size:11px;background:#fff;\">"); el.tableRows.forEachIndexed { rIdx, row -> sb.append("<tr style=\"" + (if (rIdx == 0) "background:#1e3a8a;color:#fff;font-weight:700;" else if (rIdx % 2 == 0) "background:#f3f4f6;color:#111827;" else "background:#fff;color:#111827;") + "\">"); for (cell in row) { val tag = if (rIdx == 0) "th" else "td"; sb.append("<" + tag + " style=\"border:1px solid #cbd5e1;padding:4px 6px;text-align:left;vertical-align:top;\">" + esc(cell) + "</" + tag + ">") }; sb.append("</tr>") }; sb.append("</table>") }; sb.append("</div>")
                 }
                 sb.append("</section>")
             }
