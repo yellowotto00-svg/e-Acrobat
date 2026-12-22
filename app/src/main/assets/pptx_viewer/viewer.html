@@ -165,7 +165,7 @@
       });
     }
 
-    function bytesContainPdfHeader(bytes) {
+    function bytesContainSignature(bytes, sig) { if (!bytes || bytes.length < sig.length) return false; for (let i = 0; i <= bytes.length - sig.length; i++) { let match = true; for (let j = 0; j < sig.length; j++) { if (bytes[i + j] !== sig[j]) { match = false; break; } } if (match) return true; } return false; } function bytesContainEmbeddedAsset(bytes) { return bytesContainPdfHeader(bytes) || bytesContainSignature(bytes, [0x89, 0x50, 0x4E, 0x47]) || bytesContainSignature(bytes, [0xFF, 0xD8, 0xFF]); } function hasVisiblePixels(ctx, w, h) { try { const data = ctx.getImageData(0, 0, w, h).data; let visible = 0; for (let i = 3; i < data.length; i += 4) { if (data[i] > 10) { visible++; if (visible >= 10) return true; } } } catch (_) {} return false; } function bytesContainPdfHeader(bytes) {
       const needle = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
       for (let i = 0; i <= bytes.length - needle.length; i++) {
         let match = true;
@@ -224,14 +224,14 @@
           const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : '';
           if ((ext === '.wmf' || ext === '.emf') && (typeof renderToContext === 'function' || typeof renderToSvg === 'function')) {
             const bytes = await zip.files[path].async('uint8array');
-            if (ext === '.emf' && bytesContainPdfHeader(bytes)) {
+            if (ext === '.emf' && bytesContainEmbeddedAsset(bytes)) {
               continue;
             }
-            let converted = false; if (typeof renderToContext === 'function') { try { const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 768; let ctx = canvas.getContext('2d'); if (ctx) { const info = renderToContext(bytes, ctx, { viewWidth: 1024, viewHeight: 768 }); if (info && info.width > 0 && info.height > 0) { const cw = Math.ceil(info.width); const ch = Math.ceil(info.height); if (cw !== canvas.width || ch !== canvas.height) { canvas.width = cw; canvas.height = ch; ctx = canvas.getContext('2d'); if (ctx) renderToContext(bytes, ctx, { viewWidth: cw, viewHeight: ch }); } } const pngBuf = await canvasToPngBuffer(canvas); if (pngBuf && pngBuf.byteLength > 0) { const newFileName = base + '.png'; zip.file('ppt/media/' + newFileName, pngBuf); replacements.set(fileName, newFileName); converted = true; } } } catch (_) {} }
+            let converted = false; if (typeof renderToContext === 'function') { try { const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 768; let ctx = canvas.getContext('2d'); if (ctx) { const info = renderToContext(bytes, ctx, { viewWidth: 1024, viewHeight: 768 }); if (info && info.width > 0 && info.height > 0) { const cw = Math.ceil(info.width); const ch = Math.ceil(info.height); if (cw !== canvas.width || ch !== canvas.height) { canvas.width = cw; canvas.height = ch; ctx = canvas.getContext('2d'); if (ctx) renderToContext(bytes, ctx, { viewWidth: cw, viewHeight: ch }); } } if (ctx && hasVisiblePixels(ctx, canvas.width, canvas.height)) { const pngBuf = await canvasToPngBuffer(canvas); if (pngBuf && pngBuf.byteLength > 0) { const newFileName = base + '.png'; zip.file('ppt/media/' + newFileName, pngBuf); replacements.set(fileName, newFileName); converted = true; } } } } catch (_) {} }
             if (!converted && typeof renderToSvg === 'function') {
             const rendered = renderToSvg(bytes, { viewWidth: 1024, viewHeight: 768 });
             const svgText = typeof rendered === 'string' ? rendered : (rendered && rendered.svg);
-            if (svgText && typeof svgText === 'string') {
+            if (svgText && typeof svgText === 'string' && svgText.trim().length > 0 && /<svg[\s>]/i.test(svgText)) {
               const newFileName = base + '.svg';
               zip.file('ppt/media/' + newFileName, svgText);
               replacements.set(fileName, newFileName);
