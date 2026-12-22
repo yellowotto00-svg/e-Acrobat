@@ -53,7 +53,19 @@ jobs:
           cp /tmp/pdfjs-pkg/package/build/pdf.min.mjs app/src/main/assets/pptx_viewer/pdfjs/
           cp /tmp/pdfjs-pkg/package/build/pdf.worker.min.mjs app/src/main/assets/pptx_viewer/pdfjs/
           ls -lh app/src/main/assets/pptx_viewer/pdfjs/
-          
+          mkdir -p app/src/main/assets/pptx_viewer/vendor /tmp/wmf-pkg /tmp/utif-pkg /tmp/jszip-pkg
+          npm pack wmf-emf-renderer@latest --pack-destination /tmp/wmf-pkg
+          tar -xzf /tmp/wmf-pkg/*.tgz -C /tmp/wmf-pkg
+          WMF_MJS=$(find /tmp/wmf-pkg/package -maxdepth 2 -name "*.mjs" | head -n 1)
+          cp "$WMF_MJS" app/src/main/assets/pptx_viewer/vendor/wmf-emf-renderer.mjs
+          npm pack utif@3.1.0 --pack-destination /tmp/utif-pkg
+          tar -xzf /tmp/utif-pkg/*.tgz -C /tmp/utif-pkg
+          cp /tmp/utif-pkg/package/UTIF.js app/src/main/assets/pptx_viewer/vendor/UTIF.js
+          npm pack jszip@3.10.1 --pack-destination /tmp/jszip-pkg
+          tar -xzf /tmp/jszip-pkg/*.tgz -C /tmp/jszip-pkg
+          cp /tmp/jszip-pkg/package/dist/jszip.min.js app/src/main/assets/pptx_viewer/vendor/jszip.min.js
+          ls -lh app/src/main/assets/pptx_viewer/vendor/
+
       - name: Debug APK derle
         run: gradle assembleDebug --stacktrace
 
