@@ -6,7 +6,7 @@ plugins {
 android {
     namespace = "com.epdf.reader"
     compileSdk = 36
-
+    compileSdkExtension = 19
     defaultConfig {
         applicationId = "com.epdf.reader"
         minSdk = 28
