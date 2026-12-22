@@ -83,7 +83,8 @@
       if (bestIdx > count) bestIdx = count;
 
       if (bestIdx !== lastReportedSlide) {
-        lastReportedSlide = bestIdx;
+        lastReportedSlide = bestIdx; document.title = 'SLIDE:' + bestIdx + '/' + count;
+        
         if (window.AndroidBridge && window.AndroidBridge.onSlideChanged) {
           window.AndroidBridge.onSlideChanged(bestIdx, count);
         }
@@ -131,13 +132,13 @@
           (typeof viewer.slideCount === 'number' && viewer.slideCount > 0)
             ? viewer.slideCount
             : (typeof viewer.getSlideCount === 'function' ? viewer.getSlideCount() : getSlideElements().length);
-
+        document.title = 'SLIDE:1/' + (totalSlides || 1);
         if (window.AndroidBridge && window.AndroidBridge.onLoaded) {
           window.AndroidBridge.onLoaded(totalSlides || 1);
         }
         setTimeout(reportCurrentSlide, 150);
       } catch (err) {
-        const msg = (err && err.message) ? err.message : String(err);
+        const msg = (err && err.message) ? err.message : String(err); document.title = 'ERR:' + msg;
         if (window.AndroidBridge && window.AndroidBridge.onError) {
           window.AndroidBridge.onError(msg);
         }
