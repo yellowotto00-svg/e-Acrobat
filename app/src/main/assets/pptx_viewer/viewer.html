@@ -195,7 +195,7 @@
     async function upgradeLegacyMedia(buffer) {
       try {
         try { await loadScript('./vendor/jszip.min.js'); } catch (_) {}
-        try { await loadScript('./vendor/UTIF.js'); } catch (_) {}
+        try { await loadScript('./vendor/pako.min.js'); } catch (_) {} try { await loadScript('./vendor/UTIF.js'); } catch (_) {}
         let renderToContext = null; let renderToSvg = null;
         try { const wmfMod = await import('./vendor/wmf-emf-renderer.mjs'); renderToContext = wmfMod.renderToContext || (wmfMod.default && wmfMod.default.renderToContext) || null; renderToSvg = wmfMod.renderToSvg || (wmfMod.default && wmfMod.default.renderToSvg) || null; } catch (_) {}
         if (!window.JSZip || typeof window.JSZip.loadAsync !== 'function') {
@@ -213,18 +213,18 @@
             (lower.endsWith('.wmf') ||
               lower.endsWith('.emf') ||
               lower.endsWith('.tif') ||
-              lower.endsWith('.tiff'))
+              lower.endsWith('.tiff') || lower.endsWith('.pdf'))
           );
         });
 
-        for (const path of mediaPaths) {
+        let pdfjsLib = null; for (const path of mediaPaths) { try {
           const fileName = path.split('/').pop();
           const dotIdx = fileName.lastIndexOf('.');
           const base = dotIdx >= 0 ? fileName.slice(0, dotIdx) : fileName;
           const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : '';
           if ((ext === '.wmf' || ext === '.emf') && (typeof renderToContext === 'function' || typeof renderToSvg === 'function')) {
             const bytes = await zip.files[path].async('uint8array');
-            if (ext === '.emf' && bytesContainEmbeddedAsset(bytes)) {
+            if (ext === '.emf' && bytesContainPdfHeader(bytes)) {
               continue;
             }
             let converted = false; if (typeof renderToContext === 'function') { try { const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 768; let ctx = canvas.getContext('2d'); if (ctx) { const info = renderToContext(bytes, ctx, { viewWidth: 1024, viewHeight: 768 }); if (info && info.width > 0 && info.height > 0) { const cw = Math.ceil(info.width); const ch = Math.ceil(info.height); if (cw !== canvas.width || ch !== canvas.height) { canvas.width = cw; canvas.height = ch; ctx = canvas.getContext('2d'); if (ctx) renderToContext(bytes, ctx, { viewWidth: cw, viewHeight: ch }); } } if (ctx && hasVisiblePixels(ctx, canvas.width, canvas.height)) { const pngBuf = await canvasToPngBuffer(canvas); if (pngBuf && pngBuf.byteLength > 0) { const newFileName = base + '.png'; zip.file('ppt/media/' + newFileName, pngBuf); replacements.set(fileName, newFileName); converted = true; } } } } catch (_) {} }
@@ -257,11 +257,7 @@
             const pngBuf = await canvasToPngBuffer(canvas);
             const newFileName = base + '.png';
             zip.file('ppt/media/' + newFileName, pngBuf);
-            replacements.set(fileName, newFileName);
-          }
-        }
-
-        if (replacements.size === 0) {
+            replacements.set(fileName, newFileName); } else if (ext === '.pdf') { if (!pdfjsLib) { pdfjsLib = await import('./pdfjs/pdf.min.mjs'); if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) { pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdfjs/pdf.worker.min.mjs', import.meta.url).href; } } if (pdfjsLib && typeof pdfjsLib.getDocument === 'function') { const bytes = await zip.files[path].async('uint8array'); const loadingTask = pdfjsLib.getDocument({ data: bytes }); const pdfDoc = await loadingTask.promise; const page = await pdfDoc.getPage(1); const viewport = page.getViewport({ scale: 2.0 }); const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.ceil(viewport.width)); canvas.height = Math.max(1, Math.ceil(viewport.height)); const ctx = canvas.getContext('2d'); if (ctx) { await page.render({ canvasContext: ctx, viewport }).promise; if (hasVisiblePixels(ctx, canvas.width, canvas.height)) { const pngBuf = await canvasToPngBuffer(canvas); if (pngBuf && pngBuf.byteLength > 0) { const newFileName = base + '.png'; zip.file('ppt/media/' + newFileName, pngBuf); replacements.set(fileName, newFileName); } } } try { await pdfDoc.destroy(); } catch (_) {} } } } catch (_) {} } if (replacements.size === 0) {
           return buffer;
         }
 
