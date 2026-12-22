@@ -69,12 +69,13 @@ class OpenDocumentActivity : Activity() {
         }
 
         val seq = System.nanoTime()
-        var lastError: Throwable? = null
+        var firstError: Throwable? = null
 
         for (uri in candidates) {
             // 1. file:// URI ise doğrudan oku
             if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
-                val f = File(uri.path!!)
+                val rawFile = File(uri.path!!)
+                val f = if (rawFile.exists()) rawFile else File(Uri.decode(uri.path))
                 if (f.exists() && f.canRead() && f.length() > 0L) {
                     val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: incoming.type
                     launchMain(f.absolutePath, f.name, mime)
@@ -98,7 +99,7 @@ class OpenDocumentActivity : Activity() {
                         tmpFile.outputStream().use { output -> input.copyTo(output) }
                     }
                     tmpFile.exists() && tmpFile.length() > 0L
-                }.onFailure { lastError = it }.getOrDefault(false)
+                }.onFailure { if (firstError == null) firstError = it }.getOrDefault(false)
                 if (ok) {
                     copied = true
                     break
@@ -127,7 +128,7 @@ class OpenDocumentActivity : Activity() {
             }
         }
 
-        val detail = lastError?.let { " (${it.javaClass.simpleName})" } ?: ""
+        val detail = firstError?.let { " (${it.javaClass.simpleName}: ${it.message?.take(60) ?: ""})" } ?: ""
         Toast.makeText(this, "Belge okunamadı$detail", Toast.LENGTH_LONG).show()
         launchMain(null, null, null)
     }
