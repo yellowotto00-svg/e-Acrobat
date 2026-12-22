@@ -105,7 +105,7 @@ class PdfEngine(val file: File, private val appContext: android.content.Context?
                     renderer.openPage(pageIndex).use { page ->
                         ratioCache[pageIndex] = page.width.toFloat() / maxOf(1, page.height)
                         val ratio = page.height.toFloat() / maxOf(1, page.width)
-                        val w = targetWidthPx.coerceIn(1200, if (highRes) 3400 else 2160)
+                        val w = if (highRes) targetWidthPx.coerceIn(1200, 3400) else targetWidthPx.coerceIn(960, 1600)
                         val h = (w * ratio).toInt().coerceAtLeast(100)
                         val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         argb.eraseColor(AndroidColor.WHITE)
