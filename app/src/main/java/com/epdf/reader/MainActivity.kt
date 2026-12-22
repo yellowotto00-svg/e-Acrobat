@@ -1297,11 +1297,6 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                 .padding(padding)
                 .background(Color(0xFFDDE3EA))
                 .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = {
-                        if (scale > 1.1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.1f }
-                    })
-                }
-                .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         do {
@@ -1339,7 +1334,7 @@ private fun SlideViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY }
                     ) {
-                        itemsIndexed(slideNums) { idx, slideNum ->
+                        itemsIndexed(slideNums, key = { _, slideNum -> slideNum }) { idx, slideNum ->
                             PositionedSlideCard(zipFile!!, idx + 1, slideNums.size, slideNum, slideSize.first, slideSize.second, slideCache)
                         }
                     }
@@ -1665,7 +1660,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var selectedSheet by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }; var matchCurrent by remember { mutableStateOf(0) }; var matchTotal by remember { mutableStateOf(0) }
     var selectedCellRef by remember { mutableStateOf("A1") }
     var selectedCellValue by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -1686,7 +1681,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
                 title = {
-                    if (searchOpen) OutlinedTextField(value = query, onValueChange = { query = it }, placeholder = { Text("Tabloda ara...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (searchOpen) OutlinedTextField(value = query, onValueChange = { query = it; if (it.isBlank()) { matchCurrent = 0; matchTotal = 0 } }, placeholder = { Text("Tabloda ara...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     else Column {
                         Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         Text("Excel Tablosu", style = MaterialTheme.typography.labelSmall, color = ExcelAccent)
@@ -1694,7 +1689,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
                 actions = {
-                    if (searchOpen) IconButton(onClick = { searchOpen = false; query = "" }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
+                    if (searchOpen) { if (query.isNotBlank()) { Text("$matchCurrent/$matchTotal", style = MaterialTheme.typography.labelMedium, color = ExcelAccent, modifier = Modifier.padding(horizontal = 4.dp)); IconButton(onClick = { webViewRef?.evaluateJavascript("window.excelJumpMatch(-1)", null) }) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }; IconButton(onClick = { webViewRef?.evaluateJavascript("window.excelJumpMatch(1)", null) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") } }; IconButton(onClick = { searchOpen = false; query = ""; matchCurrent = 0; matchTotal = 0 }) { Icon(Icons.Default.Close, contentDescription = "Kapat") } }
                     else {
                         IconButton(onClick = { webViewRef?.zoomIn() }) { Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır") }
                         IconButton(onClick = { webViewRef?.zoomOut() }) { Icon(Icons.Default.ZoomOut, contentDescription = "Uzaklaştır") }
@@ -1754,7 +1749,7 @@ private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, 
                                         addJavascriptInterface(
                                             object {
                                                 @JavascriptInterface
-                                                fun onCellSelected(ref: String, text: String) {
+                                                fun onSearchStatus(current: Int, total: Int) { android.os.Handler(android.os.Looper.getMainLooper()).post { matchCurrent = current; matchTotal = total } } @JavascriptInterface fun onCellSelected(ref: String, text: String) {
                                                     mainHandler.post {
                                                         selectedCellRef = ref
                                                         selectedCellValue = text
