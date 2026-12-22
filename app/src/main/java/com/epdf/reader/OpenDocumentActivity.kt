@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.widget.Toast
 import java.io.File
@@ -22,67 +23,113 @@ class OpenDocumentActivity : Activity() {
         finish()
     }
 
-    private fun handleIncoming(incoming: Intent?) {
-        if (incoming == null) return
+    private fun collectCandidateUris(incoming: Intent): List<Uri> {
+        val list = LinkedHashSet<Uri>()
+        incoming.data?.let { list.add(it) }
+        incoming.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { list.add(it) }
+            }
+        }
         @Suppress("DEPRECATION")
         val extraStream = if (Build.VERSION.SDK_INT >= 33) {
             incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {
             incoming.getParcelableExtra(Intent.EXTRA_STREAM)
         }
-        val uri: Uri? = incoming.data
-            ?: incoming.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            ?: extraStream
+        extraStream?.let { list.add(it) }
+        @Suppress("DEPRECATION")
+        val nested = if (Build.VERSION.SDK_INT >= 33) {
+            incoming.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+        } else {
+            incoming.getParcelableExtra(Intent.EXTRA_INTENT)
+        }
+        nested?.data?.let { list.add(it) }
+        return list.toList()
+    }
 
-        if (uri == null) {
+    private fun handleIncoming(incoming: Intent?) {
+        if (incoming == null) {
+            launchMain(null, null, null)
+            return
+        }
+        val candidates = collectCandidateUris(incoming)
+        if (candidates.isEmpty()) {
             launchMain(null, null, null)
             return
         }
 
-        val seq = System.nanoTime()
-        var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Belge"
-        val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: incoming.type
-
+        val docsDir = File(cacheDir, "docs").apply { mkdirs() }
+        // Eski artık .tmp dosyalarını temizle (telefon belleğini düşük tut)
         runCatching {
-            contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (c.moveToFirst() && nIdx >= 0) {
-                    c.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-                }
+            val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+            docsDir.listFiles()?.forEach { f ->
+                if (f.name.endsWith(".tmp") && f.lastModified() < cutoff) f.delete()
             }
         }
 
-        if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
-            val f = File(uri.path!!)
-            if (f.exists() && f.canRead()) {
-                launchMain(f.absolutePath, displayName, mime)
+        val seq = System.nanoTime()
+        var lastError: Throwable? = null
+
+        for (uri in candidates) {
+            // 1. file:// URI ise doğrudan oku
+            if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                val f = File(uri.path!!)
+                if (f.exists() && f.canRead() && f.length() > 0L) {
+                    val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: incoming.type
+                    launchMain(f.absolutePath, f.name, mime)
+                    return
+                }
+            }
+
+            // 2. ÖNCE akışı kopyala (query/getType çağrısından ÖNCE — MIUI tek seferlik izin koruması!)
+            val tmpFile = File(docsDir, "open_${seq}.tmp")
+            var copied = false
+            val attempts: List<() -> java.io.InputStream?> = listOf(
+                { contentResolver.openInputStream(uri) },
+                { contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream() },
+                { contentResolver.openFileDescriptor(uri, "r")?.let { ParcelFileDescriptor.AutoCloseInputStream(it) } },
+                { contentResolver.openTypedAssetFileDescriptor(uri, "*/*", null)?.createInputStream() }
+            )
+            for (opener in attempts) {
+                val ok = runCatching {
+                    val stream = opener() ?: return@runCatching false
+                    stream.use { input ->
+                        tmpFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    tmpFile.exists() && tmpFile.length() > 0L
+                }.onFailure { lastError = it }.getOrDefault(false)
+                if (ok) {
+                    copied = true
+                    break
+                } else {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+
+            if (copied) {
+                // 3. Dosya güvenle önbelleğe alındıktan SONRA isim ve MIME bilgisini oku
+                var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Belge"
+                runCatching {
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (c.moveToFirst() && nIdx >= 0) {
+                            c.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                        }
+                    }
+                }
+                val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: incoming.type
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._\\-ğüşöçıİĞÜŞÖÇ ]"), "_").take(80)
+                val finalFile = File(docsDir, "${seq}_$safeName")
+                val target = if (runCatching { tmpFile.renameTo(finalFile) }.getOrDefault(false)) finalFile else tmpFile
+                launchMain(target.absolutePath, displayName, mime)
                 return
             }
         }
 
-        val docsDir = File(cacheDir, "docs").apply { mkdirs() }
-        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._\\-ğüşöçıİĞÜŞÖÇ ]"), "_").take(80)
-        val outFile = File(docsDir, "${seq}_$safeName")
-
-        val copied = runCatching {
-            val stream = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
-                ?: runCatching { contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream() }.getOrNull()
-                ?: runCatching { contentResolver.openFileDescriptor(uri, "r")?.let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it) } }.getOrNull()
-            if (stream != null) {
-                stream.use { input -> outFile.outputStream().use { output -> input.copyTo(output) } }
-                outFile.exists() && outFile.length() > 0L
-            } else {
-                false
-            }
-        }.getOrDefault(false)
-
-        if (copied) {
-            launchMain(outFile.absolutePath, displayName, mime)
-        } else {
-            runCatching { outFile.delete() }
-            Toast.makeText(this, "Belge okunamadı", Toast.LENGTH_SHORT).show()
-            launchMain(null, null, null)
-        }
+        val detail = lastError?.let { " (${it.javaClass.simpleName})" } ?: ""
+        Toast.makeText(this, "Belge okunamadı$detail", Toast.LENGTH_LONG).show()
+        launchMain(null, null, null)
     }
 
     private fun launchMain(localPath: String?, displayName: String?, mime: String?) {
