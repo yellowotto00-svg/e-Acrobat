@@ -5,6 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
   <title>Engin PDF Sunum</title>
   <style>
+    /* Metric-compatible offline Office fonts (Turkish latin-ext + latin) */
+    @font-face { font-family: 'Calibri'; src: url('./fonts/carlito-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0; }
+    @font-face { font-family: 'Calibri'; src: url('./fonts/carlito-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+    @font-face { font-family: 'Calibri'; src: url('./fonts/carlito-latin-ext-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0; }
+    @font-face { font-family: 'Calibri'; src: url('./fonts/carlito-latin-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+
+    @font-face { font-family: 'Calibri Light'; src: url('./fonts/carlito-latin-ext-400-normal.woff2') format('woff2'); font-weight: 300 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Calibri Light'; src: url('./fonts/carlito-latin-400-normal.woff2') format('woff2'); font-weight: 300 400; font-style: normal; }
+
+    @font-face { font-family: 'Segoe UI'; src: url('./fonts/carlito-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Segoe UI'; src: url('./fonts/carlito-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+    @font-face { font-family: 'Segoe UI'; src: url('./fonts/carlito-latin-ext-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Segoe UI'; src: url('./fonts/carlito-latin-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+
+    @font-face { font-family: 'Corbel'; src: url('./fonts/carlito-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Corbel'; src: url('./fonts/carlito-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+
+    @font-face { font-family: 'Tw Cen MT Condensed'; src: url('./fonts/roboto-condensed-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Tw Cen MT Condensed'; src: url('./fonts/roboto-condensed-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+    @font-face { font-family: 'Tw Cen MT Condensed'; src: url('./fonts/roboto-condensed-latin-ext-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Tw Cen MT Condensed'; src: url('./fonts/roboto-condensed-latin-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+
+    @font-face { font-family: 'Tw Cen MT'; src: url('./fonts/roboto-condensed-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Tw Cen MT'; src: url('./fonts/roboto-condensed-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+
+    @font-face { font-family: 'Arial Narrow'; src: url('./fonts/roboto-condensed-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Arial Narrow'; src: url('./fonts/roboto-condensed-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+
+    @font-face { font-family: 'Franklin Gothic Medium Cond'; src: url('./fonts/roboto-condensed-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Franklin Gothic Medium Cond'; src: url('./fonts/roboto-condensed-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+
+    @font-face { font-family: 'Agency FB'; src: url('./fonts/roboto-condensed-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Agency FB'; src: url('./fonts/roboto-condensed-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+
+    @font-face { font-family: 'Oswald'; src: url('./fonts/roboto-condensed-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1EFF; }
+    @font-face { font-family: 'Oswald'; src: url('./fonts/roboto-condensed-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -13,8 +50,10 @@
       min-height: 100%;
       background: #EEF0F4;
       color: #1A1C1E;
-      font-family: system-ui, -apple-system, Roboto, sans-serif;
+      font-family: 'Calibri', system-ui, -apple-system, Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y pinch-zoom;
       overflow-x: hidden;
     }
     #status {
@@ -34,6 +73,25 @@
     }
     #pptx-container > * {
       max-width: 100% !important;
+      contain: layout style;
+    }
+    /* PowerPoint tables always expand vertically to show every row (never clip bottom rows) */
+    #pptx-container table {
+      height: auto !important;
+      border-collapse: collapse;
+    }
+    #pptx-container tr,
+    #pptx-container td,
+    #pptx-container th {
+      height: auto !important;
+      overflow: visible !important;
+      word-break: normal !important;
+      overflow-wrap: break-word !important;
+    }
+    #pptx-container div:has(> table),
+    #pptx-container div:has(> div > table) {
+      height: auto !important;
+      overflow: visible !important;
     }
   </style>
 </head>
@@ -46,7 +104,7 @@
     let viewer = null;
     let totalSlides = 0;
     let lastReportedSlide = -1;
-    let rafPending = false;
+    let observer = null;
 
     function getSlideElements() {
       let els = container.querySelectorAll('[data-slide-index]');
@@ -59,48 +117,41 @@
       return Array.from(els);
     }
 
-    function reportCurrentSlide() {
-      rafPending = false;
+    function setupSlideObserver() {
+      if (observer) observer.disconnect();
       const els = getSlideElements();
+      if (!els.length) return;
       const count = totalSlides || els.length;
-      if (count <= 0 || els.length === 0) return;
+      const visibleMap = new Map();
 
-      const viewportMid = window.innerHeight * 0.35;
-      let bestIdx = 1;
-      let bestDist = Infinity;
-
-      for (let i = 0; i < els.length; i++) {
-        const rect = els[i].getBoundingClientRect();
-        if (rect.height <= 0) continue;
-        const center = rect.top + rect.height * 0.5;
-        const dist = Math.abs(center - viewportMid);
-        if (dist < bestDist) {
-          bestDist = dist;
-          const attrIdx = els[i].getAttribute('data-slide-index');
-          bestIdx = attrIdx !== null ? (parseInt(attrIdx, 10) + 1) : (i + 1);
+      observer = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          const attrIdx = e.target.getAttribute('data-slide-index');
+          const idx = attrIdx !== null ? (parseInt(attrIdx, 10) + 1) : (els.indexOf(e.target) + 1);
+          if (e.isIntersecting) visibleMap.set(idx, e.intersectionRatio);
+          else visibleMap.delete(idx);
         }
-      }
-      if (bestIdx < 1) bestIdx = 1;
-      if (bestIdx > count) bestIdx = count;
+        if (visibleMap.size === 0) return;
+        let bestIdx = lastReportedSlide > 0 ? lastReportedSlide : 1;
+        let bestRatio = -1;
+        for (const [idx, ratio] of visibleMap.entries()) {
+          if (ratio > bestRatio) {
+            bestRatio = ratio;
+            bestIdx = idx;
+          }
+        }
+        if (bestIdx !== lastReportedSlide && bestIdx >= 1 && bestIdx <= count) {
+          lastReportedSlide = bestIdx;
+          console.log('EPDF_SLIDE:' + bestIdx + '/' + count);
+        }
+      }, { threshold: [0.15, 0.4, 0.7] });
 
-      if (bestIdx !== lastReportedSlide) {
-        lastReportedSlide = bestIdx;
-        console.log('EPDF_SLIDE:' + bestIdx + '/' + count);
-      }
+      for (const el of els) observer.observe(el);
     }
-
-    function scheduleSlideCheck() {
-      if (!rafPending) {
-        rafPending = true;
-        requestAnimationFrame(reportCurrentSlide);
-      }
-    }
-
-    window.addEventListener('scroll', scheduleSlideCheck, { passive: true });
-    window.addEventListener('resize', scheduleSlideCheck, { passive: true });
 
     window.addEventListener('pagehide', () => {
       try {
+        if (observer) observer.disconnect();
         if (viewer && typeof viewer.destroy === 'function') viewer.destroy();
         else if (viewer && typeof viewer.dispose === 'function') viewer.dispose();
       } catch (_) {}
@@ -135,12 +186,11 @@
           },
           listOptions: {
             windowed: true,
-            batchSize: 4,
-            initialSlides: 4,
-            overscanViewport: 1.5,
+            batchSize: 6,
+            initialSlides: 6,
+            overscanViewport: 2.5,
           },
         };
-       
 
         viewer = await PptxViewer.open(buffer, container, opts);
         statusEl.style.display = 'none';
@@ -151,7 +201,7 @@
             : (typeof viewer.getSlideCount === 'function' ? viewer.getSlideCount() : getSlideElements().length);
 
         console.log('EPDF_SLIDE:1/' + (totalSlides || 1));
-        setTimeout(reportCurrentSlide, 200);
+        setTimeout(setupSlideObserver, 250);
       } catch (err) {
         const msg = (err && err.message) ? err.message : String(err);
         statusEl.style.display = 'block';
