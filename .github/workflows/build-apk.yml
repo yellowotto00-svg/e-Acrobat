@@ -86,6 +86,15 @@ jobs:
           cp app/src/main/assets/pptx_viewer/vendor/jszip.min.js app/src/main/assets/excel_viewer/vendor/jszip.min.js
           ls -lh app/src/main/assets/excel_viewer/vendor/
 
+      - name: Offline Word motorunu indir
+        run: |
+          mkdir -p app/src/main/assets/word_viewer/vendor /tmp/docx-pkg
+          npm pack docx-preview@latest --pack-destination /tmp/docx-pkg
+          tar -xzf /tmp/docx-pkg/*.tgz -C /tmp/docx-pkg
+          cp /tmp/docx-pkg/package/dist/docx-preview.min.js app/src/main/assets/word_viewer/vendor/docx-preview.min.js
+          cp app/src/main/assets/pptx_viewer/vendor/jszip.min.js app/src/main/assets/word_viewer/vendor/jszip.min.js
+          ls -lh app/src/main/assets/word_viewer/vendor/
+          
       - name: Debug APK derle
         run: gradle assembleDebug --stacktrace
 
