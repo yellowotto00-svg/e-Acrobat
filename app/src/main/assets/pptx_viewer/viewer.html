@@ -127,12 +127,17 @@
     const container = document.getElementById('pptx-container');
     const params = new URLSearchParams(window.location.search);
     const hasLegacyMedia = params.get('legacy') === '1';
-    const videoSlideSet = new Set(
-      (params.get('vs') || '')
-        .split(',')
-        .map((s) => parseInt(s.trim(), 10))
-        .filter((n) => !Number.isNaN(n) && n > 0)
-    );
+    const videoCountMap = new Map();
+    (params.get('vs') || '').split(',').forEach((part) => {
+      const p = part.trim();
+      if (!p) return;
+      const segs = p.split(':');
+      const sNum = parseInt(segs[0], 10);
+      const cnt = segs.length > 1 ? parseInt(segs[1], 10) : 1;
+      if (!Number.isNaN(sNum) && sNum > 0) {
+        videoCountMap.set(sNum, (!Number.isNaN(cnt) && cnt > 0) ? cnt : 1);
+      }
+    });
 
     const PUA_MAP = {
       '\uF0E0': '→', '\uF0AE': '→', '\uF0E8': '→', '\uF0DC': '→', '\uF0D8': '➢',
@@ -321,24 +326,50 @@
         const slideNum = attrIdx !== null ? (parseInt(attrIdx, 10) + 1) : (i + 1);
         const nodeCount = el.querySelectorAll('*').length; if (nodeCount < 3) { if (el.dataset) delete el.dataset.epdfNodes; continue; } if (el.dataset && el.dataset.epdfNodes === String(nodeCount)) continue; if (el.dataset) el.dataset.epdfNodes = String(nodeCount); fixPuaTextNodes(el); fitOverflowingTitles(el); requestAnimationFrame(() => fitOverflowingTitles(el)); setTimeout(() => fitOverflowingTitles(el), 120);
 
-        if (videoSlideSet.has(slideNum) && !el.querySelector('.epdf-video-btn')) {
-          const btn = document.createElement('button');
-          btn.className = 'epdf-video-btn';
-          btn.type = 'button';
-          btn.textContent = '▶ Videoyu Oynat';
-          btn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            console.log('EPDF_PLAY_VIDEO:' + slideNum);
-          });
-          el.appendChild(btn);
-
-          el.querySelectorAll('video').forEach((v) => {
-            v.addEventListener('click', (ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              console.log('EPDF_PLAY_VIDEO:' + slideNum);
+        const vidCount = videoCountMap.get(slideNum) || 0;
+        if (vidCount > 0) {
+          const vids = Array.from(el.querySelectorAll('video'));
+          if (vids.length > 0) {
+            vids.forEach((v, vi) => {
+              if (v.dataset && v.dataset.epdfVidBound === '1') return;
+              if (v.dataset) v.dataset.epdfVidBound = '1';
+              v.removeAttribute('controls');
+              v.style.cursor = 'pointer';
+              const playThis = (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                console.log('EPDF_PLAY_VIDEO:' + slideNum + ':' + vi);
+              };
+              v.addEventListener('click', playThis);
+              const host = v.parentElement || el;
+              if (window.getComputedStyle(host).position === 'static') {
+                host.style.position = 'relative';
+              }
+              const btn = document.createElement('button');
+              btn.className = 'epdf-video-btn';
+              btn.type = 'button';
+              btn.textContent = vids.length > 1 ? ('▶ Video ' + (vi + 1)) : '▶ Videoyu Oynat';
+              btn.addEventListener('click', playThis);
+              host.appendChild(btn);
             });
-          });
+          } else if (!el.querySelector('.epdf-video-bar')) {
+            const bar = document.createElement('div');
+            bar.className = 'epdf-video-bar';
+            bar.style.cssText = 'position:absolute;right:12px;bottom:12px;z-index:30;display:flex;gap:8px;flex-wrap:wrap;';
+            for (let vi = 0; vi < vidCount; vi++) {
+              const btn = document.createElement('button');
+              btn.className = 'epdf-video-btn';
+              btn.style.position = 'static';
+              btn.type = 'button';
+              btn.textContent = vidCount > 1 ? ('▶ Video ' + (vi + 1)) : '▶ Videoyu Oynat';
+              btn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                console.log('EPDF_PLAY_VIDEO:' + slideNum + ':' + vi);
+              });
+              bar.appendChild(btn);
+            }
+            el.appendChild(bar);
+          }
         }
       }
     }
@@ -426,9 +457,9 @@
           },
           listOptions: {
             windowed: true,
-            batchSize: 3,
-            initialSlides: 3,
-            overscanViewport: 2.0,
+            batchSize: 2,
+            initialSlides: 1,
+            overscanViewport: 1.2,
           },
         };
 
