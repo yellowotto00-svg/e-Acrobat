@@ -90,7 +90,7 @@
   let selectedTd = null;
   let matchCells = [];
   let matchIdx = -1;
-  let currentQuery = '';
+  let currentQuery = ''; let gridState = null;
 
   function trLower(s) {
     try { return String(s || '').toLocaleLowerCase('tr-TR'); }
@@ -462,7 +462,7 @@
     table.appendChild(thead);
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
-    wrap.appendChild(table);
+    wrap.appendChild(table); gridState = { token, colgroup, hdrTr, tbody, curCols: colCount, curRows: rowCount, rowH: 24, isReady: false, colVisibleCount: colCount };
 
     function buildRowTr(r) {
       if (r > dataRows) {
@@ -592,7 +592,7 @@
       curR = end + 1;
       if (curR <= rowCount) requestAnimationFrame(pump);
       else {
-        renderEmbeddedImages(ws, colLeft, rowTop, colWidths, rowHeights);
+        if (gridState && gridState.token === token) gridState.isReady = true; renderEmbeddedImages(ws, colLeft, rowTop, colWidths, rowHeights);
         if (currentQuery) applySearch(currentQuery, false);
       }
     }
@@ -687,7 +687,7 @@
     table.appendChild(thead);
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
-    wrap.appendChild(table);
+    wrap.appendChild(table); gridState = { token, colgroup, hdrTr, tbody, curCols: colCount, curRows: rowCount, rowH: 24, isReady: false, colVisibleCount: colCount };
 
     let curR = 1;
     function pump() {
@@ -733,7 +733,7 @@
       if (curR === 1) statusEl.style.display = 'none';
       curR = end + 1;
       if (curR <= rowCount) requestAnimationFrame(pump);
-      else if (currentQuery) applySearch(currentQuery, false);
+      else { if (gridState && gridState.token === token) gridState.isReady = true; if (currentQuery) applySearch(currentQuery, false); }
     }
     pump();
   }
@@ -775,11 +775,11 @@
       const href = (a.getAttribute('href') || '').trim();
       if (/^https?:\/\//i.test(href)) { ev.preventDefault(); ev.stopPropagation(); console.log('EPDF_OPEN_URL:' + href); return; }
     }
-    const td = ev.target && ev.target.closest ? ev.target.closest('td[data-ref]') : null;
-    if (td) selectCell(td);
+    const td = ev.target && ev.target.closest ? ev.target.closest('td') : null;
+    if (td) { if (!td.dataset.ref) { const rHdr = td.parentElement && td.parentElement.firstElementChild; const r = rHdr ? (rHdr.textContent || '').trim() : ''; const c = td.cellIndex; if (r && c > 0) { td.dataset.r = r; td.dataset.c = String(c); td.dataset.ref = colToLetter(c) + r; td.dataset.val = ''; } } selectCell(td); }
   });
 
-  async function init() {
+  function appendMoreRows(count) { if (!gridState || !gridState.isReady || gridState.curRows >= 50000) return; count = count || 60; const { tbody, curRows, colVisibleCount, rowH } = gridState; const add = Math.min(count, 50000 - curRows); if (add <= 0) return; const emptyTds = '<td></td>'.repeat(colVisibleCount); const frag = document.createDocumentFragment(); for (let i = 1; i <= add; i++) { const r = curRows + i; const tr = document.createElement('tr'); tr.style.height = rowH + 'px'; tr.innerHTML = '<th class="xl-row-hdr" id="row-hdr-' + r + '">' + r + '</th>' + emptyTds; frag.appendChild(tr); } tbody.appendChild(frag); gridState.curRows += add; } function appendMoreCols(count) { if (!gridState || !gridState.isReady || gridState.curCols >= 300) return; count = count || 15; const { colgroup, hdrTr, tbody, curCols } = gridState; const add = Math.min(count, 300 - curCols); if (add <= 0) return; for (let i = 1; i <= add; i++) { const c = curCols + i; const colEl = document.createElement('col'); colEl.style.width = '86px'; colgroup.appendChild(colEl); const th = document.createElement('th'); th.className = 'xl-col-hdr'; th.id = 'col-hdr-' + c; th.textContent = colToLetter(c); hdrTr.appendChild(th); } const emptyTds = '<td></td>'.repeat(add); const rows = tbody.rows; for (let r = 0; r < rows.length; r++) { rows[r].insertAdjacentHTML('beforeend', emptyTds); } gridState.curCols += add; gridState.colVisibleCount += add; } let _scrollRaf = false; window.addEventListener('scroll', () => { if (_scrollRaf) return; _scrollRaf = true; requestAnimationFrame(() => { _scrollRaf = false; if (!gridState || !gridState.isReady) return; const doc = document.documentElement; const sy = window.scrollY || window.pageYOffset || doc.scrollTop || 0; const sx = window.scrollX || window.pageXOffset || doc.scrollLeft || 0; const sh = Math.max(doc.scrollHeight, document.body.scrollHeight); const sw = Math.max(doc.scrollWidth, document.body.scrollWidth); if (sy + window.innerHeight >= sh - 400) appendMoreRows(60); if (sx + window.innerWidth >= sw - 350) appendMoreCols(15); }); }, { passive: true }); async function init() {
     try {
       statusText.textContent = 'Excel dosyası okunuyor...';
       const buf = window.__xlBufP ? await window.__xlBufP : await (await fetch(fileUrl, { cache: 'no-store' })).arrayBuffer();
