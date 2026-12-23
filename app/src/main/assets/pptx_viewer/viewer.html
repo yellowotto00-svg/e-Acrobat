@@ -127,6 +127,7 @@
     const container = document.getElementById('pptx-container');
     const params = new URLSearchParams(window.location.search);
     const hasLegacyMedia = params.get('legacy') === '1';
+    const deckCacheKey = params.get('ck') || '';
     const videoCountMap = new Map();
     (params.get('vs') || '').split(',').forEach((part) => {
       const p = part.trim();
@@ -153,6 +154,7 @@
     let lastReportedSlide = -1;
     let observer = null;
     let domObserver = null;
+    let isClosed = false;
 
     function loadScript(src) {
       return new Promise((resolve, reject) => {
@@ -412,6 +414,7 @@
     }
 
     window.addEventListener('pagehide', () => {
+      isClosed = true;
       try {
         if (observer) observer.disconnect();
         if (domObserver) domObserver.disconnect();
@@ -419,6 +422,33 @@
         else if (viewer && typeof viewer.dispose === 'function') viewer.dispose();
       } catch (_) {}
     });
+
+    async function readCachedDeck(key) {
+      try {
+        if (!key || typeof caches === 'undefined') return null;
+        const cache = await caches.open('epdf-deck-v50');
+        const resp = await cache.match('/epdf-cache/' + encodeURIComponent(key));
+        if (!resp) return null;
+        return await resp.arrayBuffer();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function writeCachedDeck(key, buf) {
+      try {
+        if (!key || !buf || typeof caches === 'undefined') return;
+        const cache = await caches.open('epdf-deck-v50');
+        const keys = await cache.keys();
+        for (const k of keys) {
+          await cache.delete(k);
+        }
+        await cache.put(
+          '/epdf-cache/' + encodeURIComponent(key),
+          new Response(buf, { headers: { 'Content-Type': 'application/octet-stream' } })
+        );
+      } catch (_) {}
+    }
 
     async function loadDeck() {
       try {
@@ -429,17 +459,6 @@
           throw new Error('PPTX motoru başlatılamadı');
         }
 
-        statusEl.textContent = 'Sunum dosyası okunuyor...';
-        const resp = await fetch('/pptx/deck.pptx', { cache: 'no-store' });
-        if (!resp.ok) {
-          throw new Error('Sunum dosyası okunamadı (HTTP ' + resp.status + ')');
-        }
-        let buffer = await resp.arrayBuffer();
-        if (hasLegacyMedia) {
-          buffer = await upgradeLegacyMedia(buffer);
-        }
-
-        statusEl.textContent = 'Slaytlar çiziliyor...';
         const opts = {
           externalMedia: 'block',
           lazySlides: true,
@@ -447,7 +466,7 @@
           pdfjs: {
             moduleUrl: new URL('./pdfjs/pdf.min.mjs', import.meta.url).href,
             workerSrc: new URL('./pdfjs/pdf.worker.min.mjs', import.meta.url).href,
-            },
+          },
           zipLimits: {
             maxZipBytes: 1024 * 1024 * 1024,
             maxEntryUncompressedBytes: 512 * 1024 * 1024,
@@ -463,6 +482,19 @@
           },
         };
 
+        let buffer = (hasLegacyMedia && deckCacheKey) ? await readCachedDeck(deckCacheKey) : null;
+        const fromCache = !!buffer;
+        if (!buffer) {
+          statusEl.textContent = 'Sunum dosyası okunuyor...';
+          const resp = await fetch('/pptx/deck.pptx', { cache: 'no-store' });
+          if (!resp.ok) {
+            throw new Error('Sunum dosyası okunamadı (HTTP ' + resp.status + ')');
+          }
+          buffer = await resp.arrayBuffer();
+        }
+        const bgCopy = (hasLegacyMedia && !fromCache) ? buffer.slice(0) : null;
+
+        statusEl.textContent = 'Slaytlar çiziliyor...';
         viewer = await PptxViewer.open(buffer, container, opts);
         statusEl.style.display = 'none';
 
@@ -473,6 +505,31 @@
 
         console.log('EPDF_SLIDE:1/' + (totalSlides || 1));
         setTimeout(setupSlideObserver, 200);
+
+        if (hasLegacyMedia && !fromCache && bgCopy) {
+          setTimeout(async () => {
+            try {
+              const upgraded = await upgradeLegacyMedia(bgCopy);
+              if (upgraded && upgraded !== bgCopy) {
+                if (deckCacheKey) await writeCachedDeck(deckCacheKey, upgraded.slice(0));
+                if (isClosed) return;
+                const savedY = window.scrollY || document.documentElement.scrollTop || 0;
+                try {
+                  if (observer) observer.disconnect();
+                  if (domObserver) domObserver.disconnect();
+                  if (viewer && typeof viewer.destroy === 'function') viewer.destroy();
+                  else if (viewer && typeof viewer.dispose === 'function') viewer.dispose();
+                } catch (_) {}
+                container.innerHTML = '';
+                viewer = await PptxViewer.open(upgraded, container, opts);
+                setTimeout(() => {
+                  setupSlideObserver();
+                  if (savedY > 0) window.scrollTo(0, savedY);
+                }, 120);
+              }
+            } catch (_) {}
+          }, 250);
+        }
       } catch (err) {
         const msg = (err && err.message) ? err.message : String(err);
         statusEl.style.display = 'block';
