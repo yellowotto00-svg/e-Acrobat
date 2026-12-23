@@ -1531,88 +1531,79 @@ private fun PositionedSlideCard(
     }
 }
 
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    var darkReading by remember { mutableStateOf(false) }
-    var htmlContent by remember { mutableStateOf<String?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    val clipboard = LocalClipboardManager.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    
-    
-    LaunchedEffect(file.absolutePath, darkReading) {
-        htmlContent = null; errorMsg = null
-        try {
-            htmlContent = withContext(Dispatchers.IO) { DocxA4Parser.parseToA4Html(file, fileName, darkReading) }
-        } catch (e: Exception) {
-            errorMsg = "Belge açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}"
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
-                title = {
-                    if (searchOpen) {
-                        OutlinedTextField(value = searchQuery, onValueChange = { q -> searchQuery = q; webViewRef?.findAllAsync(q) }, placeholder = { Text("Belgede ara...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        Column {
-                            Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            Text("Word • A4 Sayfa Düzeni", style = MaterialTheme.typography.labelSmall, color = WordAccent)
-                        }
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
-                actions = {
-                    if (searchOpen) {
-                        IconButton(onClick = { webViewRef?.findNext(true) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }
-                        IconButton(onClick = { searchOpen = false; searchQuery = ""; webViewRef?.clearMatches() }) { Icon(Icons.Default.Close, contentDescription = "Kapat") }
-                    } else {
-                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
-                        IconButton(onClick = { val wv = webViewRef; if (wv != null) { wv.evaluateJavascript("window.getSelection().toString()") { sel -> val cleanSel = try { if (sel != null && sel != "null") org.json.JSONTokener(sel).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanSel.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanSel)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } else { wv.evaluateJavascript("document.body.innerText") { full -> val cleanFull = try { if (full != null && full != "null") org.json.JSONTokener(full).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanFull.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanFull)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } } } } } }) { Icon(Icons.Default.ContentCopy, contentDescription = "Kopyala") }
-                                        IconButton(onClick = { darkReading = !darkReading }) { Icon(if (darkReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Tema") }
-                        IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when {
-                errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
-                htmlContent == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                else -> { Box(modifier = Modifier.fillMaxSize()) { AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.javaScriptEnabled = true
-                                    isFocusable = true
-                                    isFocusableInTouchMode = true
-                                    isLongClickable = true
-                                    isVerticalScrollBarEnabled = true
-                                    settings.setSupportZoom(true)
-                                    settings.builtInZoomControls = true
-                                    settings.displayZoomControls = false
-                            settings.allowFileAccess = false
-                            webViewRef = this
-                        }
-                    },
-                    update = { wv -> wv.loadDataWithBaseURL(null, htmlContent!!, "text/html", "UTF-8", null) }
-                )
-                WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
-            } } }
-        }
-    }
+val context = LocalContext.current
+val wordDir = remember(context) { File(context.cacheDir, "word_view_dir") }
+val docFile = remember(wordDir) { File(wordDir, "doc.docx") }
+var darkReading by remember(file.absolutePath) { mutableStateOf(false) }
+var isDocxMode by remember(file.absolutePath) { mutableStateOf<Boolean?>(null) }
+var isReady by remember(file.absolutePath) { mutableStateOf(false) }
+var htmlContent by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+var pageCount by remember(file.absolutePath) { mutableIntStateOf(0) }
+var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+var searchOpen by remember(file.absolutePath) { mutableStateOf(false) }
+var searchQuery by remember(file.absolutePath) { mutableStateOf("") }
+var pendingExternalUrl by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+var webViewRef by remember(file.absolutePath) { mutableStateOf<WebView?>(null) }
+val clipboard = LocalClipboardManager.current
+val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+LaunchedEffect(file.absolutePath) {
+isReady = false; isDocxMode = null; htmlContent = null; pageCount = 0; errorMsg = null
+try {
+val isZip = withContext(Dispatchers.IO) {
+val header = ByteArray(4)
+val read = runCatching { file.inputStream().use { it.read(header) } }.getOrDefault(0)
+val zipMagic = read == 4 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() && header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
+if (zipMagic) {
+if (!wordDir.exists()) wordDir.mkdirs()
+val keyFile = File(wordDir, "doc.key")
+val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}"
+val existing = if (docFile.exists() && keyFile.exists()) runCatching { keyFile.readText().trim() }.getOrNull() else null
+if (existing != cacheKey) {
+wordDir.listFiles()?.forEach { if (it.name != docFile.name && it.name != "doc.key") it.delete() }
+file.copyTo(docFile, overwrite = true)
+keyFile.writeText(cacheKey)
 }
+}
+zipMagic
+}
+isDocxMode = isZip
+if (!isZip) { htmlContent = withContext(Dispatchers.IO) { DocxA4Parser.parseToA4Html(file, fileName, darkReading) } }
+isReady = true
+} catch (e: Exception) { errorMsg = "Belge açılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}" }
+}
+LaunchedEffect(darkReading, isReady, isDocxMode) {
+if (!isReady) return@LaunchedEffect
+if (isDocxMode == true) { webViewRef?.evaluateJavascript("window.wordSetDark && window.wordSetDark($darkReading);", null) }
+else if (isDocxMode == false) {
+runCatching { htmlContent = withContext(Dispatchers.IO) { DocxA4Parser.parseToA4Html(file, fileName, darkReading) } }
+}
+}
+DisposableEffect(lifecycleOwner) { val obs = androidx.lifecycle.LifecycleEventObserver { _, event -> when (event) { androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause(); androidx.lifecycle.Lifecycle.Event.ON_RESUME -> { webViewRef?.onResume(); webViewRef?.resumeTimers() }; else -> {} } }; lifecycleOwner.lifecycle.addObserver(obs); onDispose { lifecycleOwner.lifecycle.removeObserver(obs) } }
+Scaffold(
+topBar = { TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White), title = { if (searchOpen) { OutlinedTextField(value = searchQuery, onValueChange = { q -> searchQuery = q; webViewRef?.findAllAsync(q) }, placeholder = { Text("Belgede ara...") }, singleLine = true, modifier = Modifier.fillMaxWidth()) } else { Column { Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 15.sp); Text(if (pageCount > 0) "Word • $pageCount sayfa" else "Word • A4 Sayfa Düzeni", style = MaterialTheme.typography.labelSmall, color = WordAccent) } } }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } }, actions = { if (searchOpen) { IconButton(onClick = { webViewRef?.findNext(false) }) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }; IconButton(onClick = { webViewRef?.findNext(true) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") }; IconButton(onClick = { searchOpen = false; searchQuery = ""; webViewRef?.clearMatches() }) { Icon(Icons.Default.Close, contentDescription = "Kapat") } } else { IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }; IconButton(onClick = { val wv = webViewRef; if (wv != null) { wv.evaluateJavascript("window.getSelection().toString()") { sel -> val cleanSel = try { if (sel != null && sel != "null") org.json.JSONTokener(sel).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanSel.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanSel)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } else { wv.evaluateJavascript("document.body.innerText") { full -> val cleanFull = try { if (full != null && full != "null") org.json.JSONTokener(full).nextValue().toString() else "" } catch (_: Exception) { "" }; if (cleanFull.isNotBlank()) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(cleanFull)); android.widget.Toast.makeText(context, "Panoya kopyalandı", android.widget.Toast.LENGTH_SHORT).show() } } } } } }) { Icon(Icons.Default.ContentCopy, contentDescription = "Kopyala") }; IconButton(onClick = { darkReading = !darkReading }) { Icon(if (darkReading) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "Tema") }; IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") } } }) }
+) { padding ->
+Box(modifier = Modifier.fillMaxSize().padding(padding).background(if (darkReading) Color(0xFF111827) else Color(0xFFEEF0F4))) {
+when {
+errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
+!isReady -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = WordAccent)
+isDocxMode == true -> Box(modifier = Modifier.fillMaxSize()) {
+AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx -> val assetLoader = WebViewAssetLoader.Builder().setDomain(WebViewAssetLoader.DEFAULT_DOMAIN).addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx)).addPathHandler("/word/", WebViewAssetLoader.InternalStoragePathHandler(ctx, wordDir)).build(); WebView(ctx).apply { layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT); resumeTimers(); setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null); setBackgroundColor(android.graphics.Color.parseColor("#EEF0F4")); isVerticalScrollBarEnabled = false; setOnTouchListener { v, ev -> if (ev.pointerCount > 1 || v.canScrollHorizontally(-1) || v.canScrollHorizontally(1)) { v.parent?.requestDisallowInterceptTouchEvent(true) }; false }; settings.apply { javaScriptEnabled = true; domStorageEnabled = true; setSupportZoom(true); builtInZoomControls = true; displayZoomControls = false; useWideViewPort = true; loadWithOverviewMode = true; allowFileAccess = false; allowContentAccess = false; cacheMode = WebSettings.LOAD_DEFAULT }; webViewClient = object : WebViewClient() { override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean { val s = request.url.scheme?.lowercase() ?: ""; if ((s == "http" || s == "https") && request.url.host != WebViewAssetLoader.DEFAULT_DOMAIN) { pendingExternalUrl = request.url.toString(); return true }; return false }; override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? { val scheme = request.url.scheme?.lowercase() ?: ""; if (scheme != "http" && scheme != "https") return null; if (request.url.host != WebViewAssetLoader.DEFAULT_DOMAIN) { return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0))) }; val resp = assetLoader.shouldInterceptRequest(request.url) ?: return null; val path = request.url.path?.lowercase() ?: ""; val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) "application/javascript" else if (path.endsWith(".html")) "text/html" else if (path.endsWith(".css")) "text/css" else if (path.endsWith(".woff2")) "font/woff2" else (resp.mimeType ?: "application/octet-stream"); val headers = HashMap(resp.responseHeaders ?: emptyMap()); headers["Access-Control-Allow-Origin"] = "*"; return WebResourceResponse(mime, resp.encoding ?: "utf-8", 200, "OK", headers, resp.data) } }; webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean { val msg = consoleMessage?.message() ?: return false; if (msg.startsWith("EPDF_WORD_READY:")) { val n = msg.removePrefix("EPDF_WORD_READY:").trim().toIntOrNull(); if (n != null) pageCount = n } else if (msg.startsWith("EPDF_WORD_ERR:")) { errorMsg = "Belge açılamadı: " + msg.removePrefix("EPDF_WORD_ERR:").trim() } else if (msg.startsWith("EPDF_OPEN_URL:")) { val u = msg.removePrefix("EPDF_OPEN_URL:").trim(); if (u.startsWith("http://") || u.startsWith("https://")) pendingExternalUrl = u }; return false } }; webViewRef = this; loadUrl("https://" + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/word_viewer/viewer.html?file=/word/doc.docx&dark=" + (if (darkReading) "1" else "0")) } }, onRelease = { wv -> webViewRef = null; wv.stopLoading(); wv.destroy() })
+WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
+}
+htmlContent != null -> Box(modifier = Modifier.fillMaxSize()) {
+AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx -> WebView(ctx).apply { settings.builtInZoomControls = true; settings.displayZoomControls = false; settings.useWideViewPort = true; settings.loadWithOverviewMode = true; settings.javaScriptEnabled = true; settings.setSupportZoom(true); settings.allowFileAccess = false; isVerticalScrollBarEnabled = false; webViewRef = this } }, update = { wv -> wv.loadDataWithBaseURL(null, htmlContent!!, "text/html", "UTF-8", null) })
+WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
+}
+}
+pendingExternalUrl?.let { url -> AlertDialog(onDismissRequest = { pendingExternalUrl = null }, title = { Text("Bağlantıyı aç") }, text = { Text("Bu bağlantı Chrome / tarayıcıda açılsın mı?" + 10.toChar() + 10.toChar() + url) }, confirmButton = { TextButton(onClick = { pendingExternalUrl = null; runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Chrome'da Aç") } }, dismissButton = { TextButton(onClick = { pendingExternalUrl = null }) { Text("İptal") } }) }
+}
+}
+}
+  
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
