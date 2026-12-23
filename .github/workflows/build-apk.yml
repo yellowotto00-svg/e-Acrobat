@@ -70,6 +70,22 @@ jobs:
           cp /tmp/jszip-pkg/package/dist/jszip.min.js app/src/main/assets/pptx_viewer/vendor/jszip.min.js
           ls -lh app/src/main/assets/pptx_viewer/vendor/
 
+      - name: Offline Excel motorunu indir
+        run: |
+          mkdir -p app/src/main/assets/excel_viewer/vendor /tmp/exceljs-pkg /tmp/xlsx-pkg
+          npm pack exceljs@4.4.0 --pack-destination /tmp/exceljs-pkg
+          tar -xzf /tmp/exceljs-pkg/*.tgz -C /tmp/exceljs-pkg
+          cp /tmp/exceljs-pkg/package/dist/exceljs.min.js app/src/main/assets/excel_viewer/vendor/exceljs.min.js
+          if curl -fsSL https://cdn.sheetjs.com/xlsx-latest/xlsx-latest.tgz -o /tmp/xlsx-pkg/xlsx.tgz; then
+            tar -xzf /tmp/xlsx-pkg/xlsx.tgz -C /tmp/xlsx-pkg
+          else
+            npm pack xlsx@0.18.5 --pack-destination /tmp/xlsx-pkg
+            tar -xzf /tmp/xlsx-pkg/*.tgz -C /tmp/xlsx-pkg
+          fi
+          cp /tmp/xlsx-pkg/package/dist/xlsx.full.min.js app/src/main/assets/excel_viewer/vendor/xlsx.full.min.js
+          cp app/src/main/assets/pptx_viewer/vendor/jszip.min.js app/src/main/assets/excel_viewer/vendor/jszip.min.js
+          ls -lh app/src/main/assets/excel_viewer/vendor/
+
       - name: Debug APK derle
         run: gradle assembleDebug --stacktrace
 
