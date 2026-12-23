@@ -39,6 +39,7 @@
 <div id="status"><div class="spinner"></div><div id="status-text">Excel dosyası hazırlanıyor...</div></div>
 <div id="sheet-wrap"></div>
 <div id="trunc-note"></div>
+<script>window.__xlParams=new URLSearchParams(location.search);window.__xlBufP=fetch(window.__xlParams.get('file')||'/excel/book.xlsx',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer();});</script>
 <script src="./vendor/jszip.min.js"></script>
 <script src="./vendor/xlsx.full.min.js"></script>
 <script src="./vendor/exceljs.min.js"></script>
@@ -345,6 +346,7 @@
     }
   }
 
+  window.excelClearSelection = function() { if (selectedTd) { selectedTd.classList.remove('xl-selected'); selectedTd = null; } document.querySelectorAll('.xl-hdr-active').forEach(el => el.classList.remove('xl-hdr-active')); };
   window.excelSearch = function(q) { applySearch(q, true); };
   window.excelJumpMatch = function(delta) {
     if (!matchCells.length) return;
@@ -380,8 +382,10 @@
     rawCols = Math.max(rawCols, 1);
 
     const MAX_ROWS = 5000, MAX_COLS = 120;
-    const rowCount = Math.min(rawRows, MAX_ROWS);
-    const colCount = Math.min(rawCols, MAX_COLS);
+    const dataRows = Math.min(rawRows, MAX_ROWS);
+    const dataCols = Math.min(rawCols, MAX_COLS);
+    const rowCount = Math.min(Math.max(dataRows + 40, 50), MAX_ROWS);
+    const colCount = Math.min(Math.max(dataCols + 12, 15), MAX_COLS);
     if (rawRows > MAX_ROWS || rawCols > MAX_COLS) {
       truncNote.textContent = 'İlk ' + rowCount + ' satır × ' + colCount + ' sütun gösteriliyor (toplam: ' + rawRows + ' × ' + rawCols + ').';
       truncNote.style.display = 'block';
@@ -461,6 +465,15 @@
     wrap.appendChild(table);
 
     function buildRowTr(r) {
+      if (r > dataRows) {
+        const tr = document.createElement('tr');
+        tr.style.height = rowHeights[r] + 'px';
+        const rTh = document.createElement('th');
+        rTh.className = 'xl-row-hdr'; rTh.id = 'row-hdr-' + r; rTh.textContent = String(r);
+        tr.appendChild(rTh);
+        for (let c = 1; c <= colCount; c++) { if (!colHidden[c]) tr.appendChild(document.createElement('td')); }
+        return tr;
+      }
       const row = ws.getRow(r);
       if (row && row.hidden) return null;
       const tr = document.createElement('tr');
@@ -564,12 +577,12 @@
       return tr;
     }
 
-    const CHUNK = 180;
     let curR = 1;
     function pump() {
       if (token !== renderToken) return;
       const frag = document.createDocumentFragment();
-      const end = Math.min(curR + CHUNK - 1, rowCount);
+      const chunkSize = curR === 1 ? 80 : 300;
+      const end = Math.min(curR + chunkSize - 1, rowCount);
       for (let r = curR; r <= end; r++) {
         const tr = buildRowTr(r);
         if (tr) frag.appendChild(tr);
@@ -635,8 +648,10 @@
     if (!ws) { statusEl.style.display = 'none'; return; }
     const range = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
     const MAX_ROWS = 5000, MAX_COLS = 120;
-    const rowCount = Math.min(range.e.r + 1, MAX_ROWS);
-    const colCount = Math.min(range.e.c + 1, MAX_COLS);
+    const dataRows = Math.min(range.e.r + 1, MAX_ROWS);
+    const dataCols = Math.min(range.e.c + 1, MAX_COLS);
+    const rowCount = Math.min(Math.max(dataRows + 40, 50), MAX_ROWS);
+    const colCount = Math.min(Math.max(dataCols + 12, 15), MAX_COLS);
 
     const mergeMaster = new Map();
     const mergeHidden = new Set();
@@ -675,12 +690,18 @@
     wrap.appendChild(table);
 
     let curR = 1;
-    const CHUNK = 180;
     function pump() {
       if (token !== renderToken) return;
       const frag = document.createDocumentFragment();
-      const end = Math.min(curR + CHUNK - 1, rowCount);
+      const chunkSize = curR === 1 ? 80 : 300;
+      const end = Math.min(curR + chunkSize - 1, rowCount);
       for (let r = curR; r <= end; r++) {
+        if (r > dataRows) {
+          const tr = document.createElement('tr'); tr.style.height = '24px';
+          const rTh = document.createElement('th'); rTh.className = 'xl-row-hdr'; rTh.id = 'row-hdr-' + r; rTh.textContent = String(r); tr.appendChild(rTh);
+          for (let c = 1; c <= colCount; c++) tr.appendChild(document.createElement('td'));
+          frag.appendChild(tr); continue;
+        }
         const rm = rowsMeta[r - 1];
         if (rm && rm.hidden) continue;
         const tr = document.createElement('tr');
@@ -761,9 +782,7 @@
   async function init() {
     try {
       statusText.textContent = 'Excel dosyası okunuyor...';
-      const resp = await fetch(fileUrl, { cache: 'no-store' });
-      if (!resp.ok) throw new Error('Dosya okunamadı (HTTP ' + resp.status + ')');
-      const buf = await resp.arrayBuffer();
+      const buf = window.__xlBufP ? await window.__xlBufP : await (await fetch(fileUrl, { cache: 'no-store' })).arrayBuffer();
       rawBuffer = buf;
       const u8 = new Uint8Array(buf);
       const isZip = u8.length >= 4 && u8[0] === 0x50 && u8[1] === 0x4B && u8[2] === 0x03 && u8[3] === 0x04;
