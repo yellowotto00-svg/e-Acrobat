@@ -1617,130 +1617,48 @@ private fun WordViewerScreen(file: File, fileName: String, onBack: () -> Unit, o
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExcelViewerScreen(file: File, fileName: String, onBack: () -> Unit, onShare: () -> Unit) {
-    var workbook by remember { mutableStateOf<ExcelWorkbookData?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var selectedSheet by remember { mutableIntStateOf(0) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }; var matchCurrent by remember { mutableStateOf(0) }; var matchTotal by remember { mutableStateOf(0) }
-    var selectedCellRef by remember { mutableStateOf("A1") }
-    var selectedCellValue by remember { mutableStateOf("") }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var lastLoadedKey by remember { mutableStateOf("") }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-    val clipboard = LocalClipboardManager.current
-
-    LaunchedEffect(file.absolutePath) {
-        try {
-            workbook = withContext(Dispatchers.IO) { ExcelEngine.parse(file, fileName) }
-        } catch (e: Exception) {
-            errorMsg = "Excel dosyası okunamadı: " + (e.localizedMessage ?: "Bilinmeyen hata")
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
-                title = {
-                    if (searchOpen) OutlinedTextField(value = query, onValueChange = { query = it; if (it.isBlank()) { matchCurrent = 0; matchTotal = 0 } }, placeholder = { Text("Tabloda ara...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    else Column {
-                        Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                        Text("Excel Tablosu", style = MaterialTheme.typography.labelSmall, color = ExcelAccent)
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
-                actions = {
-                    if (searchOpen) { if (query.isNotBlank()) { Text("$matchCurrent/$matchTotal", style = MaterialTheme.typography.labelMedium, color = ExcelAccent, modifier = Modifier.padding(horizontal = 4.dp)); IconButton(onClick = { webViewRef?.evaluateJavascript("window.excelJumpMatch(-1)", null) }) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }; IconButton(onClick = { webViewRef?.evaluateJavascript("window.excelJumpMatch(1)", null) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") } }; IconButton(onClick = { searchOpen = false; query = ""; matchCurrent = 0; matchTotal = 0 }) { Icon(Icons.Default.Close, contentDescription = "Kapat") } }
-                    else {
-                        IconButton(onClick = { webViewRef?.zoomIn() }) { Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır") }
-                        IconButton(onClick = { webViewRef?.zoomOut() }) { Icon(Icons.Default.ZoomOut, contentDescription = "Uzaklaştır") }
-                        IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }
-                        IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") }
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            val sheets = workbook?.sheets.orEmpty()
-            if (sheets.isNotEmpty()) {
-                ScrollableTabRow(selectedTabIndex = selectedSheet.coerceIn(0, sheets.lastIndex), edgePadding = 12.dp) {
-                    sheets.forEachIndexed { idx, sheet -> Tab(selected = selectedSheet == idx, onClick = { selectedSheet = idx; selectedCellRef = "A1"; selectedCellValue = "" }, text = { Text(sheet.name, maxLines = 1) }) }
-                }
-            }
-        }
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when {
-                errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
-                workbook == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                workbook!!.sheets.isEmpty() -> Text("Bu Excel dosyasında sayfa bulunamadı.", modifier = Modifier.align(Alignment.Center).padding(24.dp))
-                else -> {
-                    val safeIdx = selectedSheet.coerceIn(0, workbook!!.sheets.lastIndex)
-                    val sheet = workbook!!.sheets[safeIdx]
-                    val htmlKey = "${selectedSheet}_${query}"
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth().border(0.5.dp, Color(0xFFCBD5E1))) {
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(color = Color(0xFFE2E8F0), shape = RoundedCornerShape(4.dp)) {
-                                    Text(selectedCellRef.ifEmpty { "A1" }, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkDark, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                }
-                                Text("fx", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold, color = ExcelAccent, fontSize = 13.sp)
-                                SelectionContainer(modifier = Modifier.weight(1f)) {
-                                    Text(selectedCellValue.ifEmpty { " " }, fontSize = 12.5.sp, color = InkDark, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                                TextButton(onClick = { if (selectedCellValue.isNotEmpty()) clipboard.setText(AnnotatedString(selectedCellValue)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                                    Text("Kopyala", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandTeal)
-                                }
-                            }
-                        }
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.setSupportZoom(true)
-                                        settings.builtInZoomControls = true
-                                        settings.displayZoomControls = false
-                                        settings.useWideViewPort = true
-                                        settings.loadWithOverviewMode = false
-                                        isFocusable = true
-                                        isFocusableInTouchMode = true
-                                        isLongClickable = true
-                                        addJavascriptInterface(
-                                            object {
-                                                @JavascriptInterface
-                                                fun onSearchStatus(current: Int, total: Int) { android.os.Handler(android.os.Looper.getMainLooper()).post { matchCurrent = current; matchTotal = total } } @JavascriptInterface fun onCellSelected(ref: String, text: String) {
-                                                    mainHandler.post {
-                                                        selectedCellRef = ref
-                                                        selectedCellValue = text
-                                                    }
-                                                }
-                                            },
-                                            "ExcelBridge"
-                                        )
-                                        webViewRef = this
-                                        tag = htmlKey
-                                        loadDataWithBaseURL(null, ExcelEngine.renderSheetToHtml(sheet, query), "text/html", "UTF-8", null)
-                                    }
-                                },
-                                update = { webView ->
-                                    webViewRef = webView
-                                    if (webView.tag != htmlKey) {
-                                        webView.tag = htmlKey
-                                        webView.loadDataWithBaseURL(null, ExcelEngine.renderSheetToHtml(sheet, query), "text/html", "UTF-8", null)
-                                    }
-                                }
-                            )
-                            WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
-                        }
-                    }
-                }
-            }
-        }
-    }
+val context = LocalContext.current
+val excelDir = remember(context) { File(context.cacheDir, "excel_view_dir") }
+val ext = remember(fileName, file.name) { val raw = fileName.substringAfterLast('.', file.name.substringAfterLast('.', "xlsx")).lowercase(); if (raw in listOf("xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt")) raw else "xlsx" }
+val bookFile = remember(excelDir, ext) { File(excelDir, "book.$ext") }
+var isReady by remember(file.absolutePath) { mutableStateOf(false) }
+var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+var sheetTabs by remember(file.absolutePath) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+var selectedSheet by remember(file.absolutePath) { mutableIntStateOf(0) }
+var searchOpen by remember(file.absolutePath) { mutableStateOf(false) }
+var query by remember(file.absolutePath) { mutableStateOf("") }
+var matchCurrent by remember(file.absolutePath) { mutableIntStateOf(0) }
+var matchTotal by remember(file.absolutePath) { mutableIntStateOf(0) }
+var selectedCellRef by remember(file.absolutePath) { mutableStateOf("A1") }
+var selectedCellValue by remember(file.absolutePath) { mutableStateOf("") }
+var pendingExternalUrl by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+var webViewRef by remember(file.absolutePath) { mutableStateOf<WebView?>(null) }
+val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+val clipboard = LocalClipboardManager.current
+val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+LaunchedEffect(file.absolutePath) { isReady = false; errorMsg = null; sheetTabs = emptyList(); selectedSheet = 0; selectedCellRef = "A1"; selectedCellValue = ""; try { withContext(Dispatchers.IO) { if (!excelDir.exists()) excelDir.mkdirs(); val keyFile = File(excelDir, "book.key"); val cacheKey = "${file.name}_${file.length()}_${file.lastModified()}_$ext"; val existing = if (bookFile.exists() && keyFile.exists()) runCatching { keyFile.readText().trim() }.getOrNull() else null; if (existing != cacheKey) { file.copyTo(bookFile, overwrite = true); keyFile.writeText(cacheKey) } }; isReady = true } catch (e: Exception) { errorMsg = "Excel dosyası hazırlanamadı: " + (e.localizedMessage ?: "Bilinmeyen hata") } }
+LaunchedEffect(query, isReady) { if (isReady) { val quoted = org.json.JSONObject.quote(query); webViewRef?.evaluateJavascript("window.excelSearch && window.excelSearch($quoted);", null) } }
+DisposableEffect(lifecycleOwner) { val obs = androidx.lifecycle.LifecycleEventObserver { _, event -> when (event) { androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause(); androidx.lifecycle.Lifecycle.Event.ON_RESUME -> { webViewRef?.onResume(); webViewRef?.resumeTimers() }; else -> {} } }; lifecycleOwner.lifecycle.addObserver(obs); onDispose { lifecycleOwner.lifecycle.removeObserver(obs) } }
+Scaffold(
+topBar = { TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White), title = { if (searchOpen) OutlinedTextField(value = query, onValueChange = { query = it; if (it.isBlank()) { matchCurrent = 0; matchTotal = 0 } }, placeholder = { Text("Tabloda ara...") }, singleLine = true, modifier = Modifier.fillMaxWidth()) else Column { Text(fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 15.sp); Text(if (sheetTabs.isNotEmpty()) "Excel Tablosu • ${sheetTabs.size} sayfa" else "Excel Tablosu", style = MaterialTheme.typography.labelSmall, color = ExcelAccent) } }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } }, actions = { if (searchOpen) { if (query.isNotBlank()) { Text("$matchCurrent/$matchTotal", style = MaterialTheme.typography.labelMedium, color = ExcelAccent, modifier = Modifier.padding(horizontal = 4.dp)); IconButton(onClick = { webViewRef?.evaluateJavascript("window.excelJumpMatch && window.excelJumpMatch(-1);", null) }) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Önceki") }; IconButton(onClick = { webViewRef?.evaluateJavascript("window.excelJumpMatch && window.excelJumpMatch(1);", null) }) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sonraki") } }; IconButton(onClick = { searchOpen = false; query = ""; matchCurrent = 0; matchTotal = 0 }) { Icon(Icons.Default.Close, contentDescription = "Kapat") } } else { IconButton(onClick = { webViewRef?.zoomIn() }) { Icon(Icons.Default.ZoomIn, contentDescription = "Yakınlaştır") }; IconButton(onClick = { webViewRef?.zoomOut() }) { Icon(Icons.Default.ZoomOut, contentDescription = "Uzaklaştır") }; IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, contentDescription = "Ara") }; IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "Paylaş") } } }) },
+bottomBar = { if (sheetTabs.isNotEmpty()) { ScrollableTabRow(selectedTabIndex = selectedSheet.coerceIn(0, sheetTabs.lastIndex), edgePadding = 12.dp, containerColor = Color(0xFFF8FAFC)) { sheetTabs.forEachIndexed { idx, (name, hexColor) -> Tab(selected = selectedSheet == idx, onClick = { selectedSheet = idx; selectedCellRef = "A1"; selectedCellValue = ""; webViewRef?.evaluateJavascript("window.excelSelectSheet && window.excelSelectSheet($idx);", null) }, text = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (hexColor.startsWith("#") && hexColor.length == 7) { val dotColor = runCatching { Color(android.graphics.Color.parseColor(hexColor)) }.getOrNull(); if (dotColor != null) { Box(modifier = Modifier.size(8.dp).background(dotColor, androidx.compose.foundation.shape.CircleShape)) } }; Text(name, maxLines = 1, fontWeight = if (selectedSheet == idx) FontWeight.Bold else FontWeight.Normal) } }) } } } }
+) { padding ->
+Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+when {
+errorMsg != null -> Text(errorMsg!!, modifier = Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.error)
+!isReady -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = ExcelAccent)
+else -> Column(modifier = Modifier.fillMaxSize()) {
+Surface(color = Color(0xFFF8FAFC), modifier = Modifier.fillMaxWidth().border(0.5.dp, Color(0xFFCBD5E1))) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Surface(color = Color(0xFFE2E8F0), shape = RoundedCornerShape(4.dp)) { Text(selectedCellRef.ifEmpty { "A1" }, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkDark, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) }; Text("fx", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold, color = ExcelAccent, fontSize = 13.sp); SelectionContainer(modifier = Modifier.weight(1f)) { Text(selectedCellValue.ifEmpty { " " }, fontSize = 12.5.sp, color = InkDark, maxLines = 2, overflow = TextOverflow.Ellipsis) }; TextButton(onClick = { if (selectedCellValue.isNotEmpty()) clipboard.setText(AnnotatedString(selectedCellValue)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) { Text("Kopyala", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandTeal) } } }
+Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx -> val assetLoader = WebViewAssetLoader.Builder().setDomain(WebViewAssetLoader.DEFAULT_DOMAIN).addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx)).addPathHandler("/excel/", WebViewAssetLoader.InternalStoragePathHandler(ctx, excelDir)).build(); WebView(ctx).apply { layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT); resumeTimers(); setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null); setBackgroundColor(android.graphics.Color.WHITE); setOnTouchListener { v, ev -> if (ev.pointerCount > 1 || v.canScrollHorizontally(-1) || v.canScrollHorizontally(1)) { v.parent?.requestDisallowInterceptTouchEvent(true) }; false }; settings.apply { javaScriptEnabled = true; domStorageEnabled = true; setSupportZoom(true); builtInZoomControls = true; displayZoomControls = false; useWideViewPort = true; loadWithOverviewMode = false; allowFileAccess = false; allowContentAccess = false; cacheMode = WebSettings.LOAD_DEFAULT }; webViewClient = object : WebViewClient() { override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean { val s = request.url.scheme?.lowercase() ?: ""; if ((s == "http" || s == "https") && request.url.host != WebViewAssetLoader.DEFAULT_DOMAIN) { pendingExternalUrl = request.url.toString(); return true }; return false }; override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? { val scheme = request.url.scheme?.lowercase() ?: ""; if (scheme != "http" && scheme != "https") return null; if (request.url.host != WebViewAssetLoader.DEFAULT_DOMAIN) { return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0))) }; val resp = assetLoader.shouldInterceptRequest(request.url) ?: return null; val path = request.url.path?.lowercase() ?: ""; val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) "application/javascript" else if (path.endsWith(".html")) "text/html" else if (path.endsWith(".css")) "text/css" else if (path.endsWith(".woff2")) "font/woff2" else (resp.mimeType ?: "application/octet-stream"); val headers = HashMap(resp.responseHeaders ?: emptyMap()); headers["Access-Control-Allow-Origin"] = "*"; return WebResourceResponse(mime, resp.encoding ?: "utf-8", 200, "OK", headers, resp.data) } }; webChromeClient = object : WebChromeClient() { override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean { val msg = consoleMessage?.message() ?: return false; if (msg.startsWith("EPDF_OPEN_URL:")) { val u = msg.removePrefix("EPDF_OPEN_URL:").trim(); if (u.startsWith("http://") || u.startsWith("https://")) pendingExternalUrl = u }; return false } }; addJavascriptInterface(object { @JavascriptInterface fun onWorkbookLoaded(json: String) { val parsed = mutableListOf<Pair<String, String>>(); runCatching { val arr = org.json.JSONArray(json); for (i in 0 until arr.length()) { val obj = arr.getJSONObject(i); parsed.add(obj.optString("name", "Sayfa ${i + 1}") to obj.optString("color", "")) } }; mainHandler.post { sheetTabs = parsed } }; @JavascriptInterface fun onSearchStatus(current: Int, total: Int) { mainHandler.post { matchCurrent = current; matchTotal = total } }; @JavascriptInterface fun onCellSelected(ref: String, text: String) { mainHandler.post { selectedCellRef = ref; selectedCellValue = text } }; @JavascriptInterface fun onError(msg: String) { mainHandler.post { errorMsg = "Excel dosyası açılamadı: $msg" } } }, "ExcelBridge"); webViewRef = this; loadUrl("https://" + WebViewAssetLoader.DEFAULT_DOMAIN + "/assets/excel_viewer/viewer.html?file=/excel/book." + ext + "&ext=" + ext) } }, onRelease = { webView -> webViewRef = null; webView.stopLoading(); webView.destroy() })
+WebViewFastScrollbar(webViewProvider = { webViewRef }, modifier = Modifier.align(Alignment.CenterEnd))
 }
-
+}
+}
+pendingExternalUrl?.let { url -> AlertDialog(onDismissRequest = { pendingExternalUrl = null }, title = { Text("Bağlantıyı aç") }, text = { Text("Bu bağlantı Chrome / tarayıcıda açılsın mı?" + 10.toChar() + 10.toChar() + url) }, confirmButton = { TextButton(onClick = { pendingExternalUrl = null; runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Chrome'da Aç") } }, dismissButton = { TextButton(onClick = { pendingExternalUrl = null }) { Text("İptal") } }) }
+}
+}
+}
 
 @Composable
 private fun FastScrollbar(
