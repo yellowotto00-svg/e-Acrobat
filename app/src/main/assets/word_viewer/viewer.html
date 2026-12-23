@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+<title>Engin Word</title>
+<style>
+  @font-face { font-family: 'Calibri'; src: url('../pptx_viewer/fonts/carlito-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Calibri'; src: url('../pptx_viewer/fonts/carlito-latin-ext-400-normal.woff2') format('woff2'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Calibri'; src: url('../pptx_viewer/fonts/carlito-latin-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Calibri'; src: url('../pptx_viewer/fonts/carlito-latin-ext-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; }
+  @font-face { font-family: 'Times New Roman'; src: local('Noto Serif'), local('Droid Serif'), local('Georgia'), local('serif'); font-weight: 400; font-style: normal; }
+  @font-face { font-family: 'Times New Roman'; src: local('Noto Serif Bold'), local('Droid Serif Bold'), local('Georgia Bold'); font-weight: 700; font-style: normal; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #EEF0F4;
+    color: #111827;
+    font-family: 'Calibri', 'Carlito', 'Segoe UI', Roboto, Arial, sans-serif;
+    touch-action: pan-x pan-y pinch-zoom;
+    -webkit-text-size-adjust: 100%;
+  }
+  #status {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: #EEF0F4;
+    color: #334155;
+    font-size: 14px;
+    z-index: 9999;
+    padding: 20px;
+    text-align: center;
+  }
+  .spinner {
+    width: 30px;
+    height: 30px;
+    border: 3px solid #CBD5E1;
+    border-top-color: #2563EB;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #doc-root {
+    width: 100%;
+    min-height: 100vh;
+    overflow-x: visible;
+  }
+  #doc-root .docx-wrapper {
+    background: #EEF0F4 !important;
+    padding: 16px 10px 36px 10px !important;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+  #doc-root section.docx {
+    background: #FFFFFF !important;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.14) !important;
+    margin-bottom: 0 !important;
+  }
+  #doc-root img {
+    background: transparent !important;
+  }
+  body.dark-reading, body.dark-reading #doc-root .docx-wrapper {
+    background: #111827 !important;
+  }
+  body.dark-reading #doc-root section.docx {
+    filter: invert(0.92) hue-rotate(180deg);
+  }
+  body.dark-reading #doc-root section.docx img {
+    filter: invert(1) hue-rotate(180deg);
+  }
+</style>
+</head>
+<body>
+<div id="status"><div class="spinner"></div><div id="status-text">Word belgesi hazırlanıyor...</div></div>
+<div id="doc-root"></div>
+<script>
+  window.__wdParams = new URLSearchParams(location.search);
+  window.__wdBufP = fetch(window.__wdParams.get('file') || '/word/doc.docx', { cache: 'no-store' })
+    .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); });
+</script>
+<script src="./vendor/jszip.min.js"></script>
+<script src="./vendor/docx-preview.min.js"></script>
+<script>
+(function() {
+  const statusEl = document.getElementById('status');
+  const statusText = document.getElementById('status-text');
+  const root = document.getElementById('doc-root');
+
+  function showFatal(msg) {
+    statusEl.style.display = 'flex';
+    statusEl.innerHTML = '<div style="color:#B91C1C;font-weight:600;max-width:340px;">Word belgesi açılamadı:<br><span style="font-weight:400;font-size:12px;">' + String(msg || 'Bilinmeyen hata') + '</span></div>';
+    console.log('EPDF_WORD_ERR:' + String(msg || 'Bilinmeyen hata'));
+  }
+
+  window.wordSetDark = function(enabled) {
+    document.body.classList.toggle('dark-reading', !!enabled);
+  };
+
+  if (window.__wdParams.get('dark') === '1') {
+    document.body.classList.add('dark-reading');
+  }
+
+  root.addEventListener('click', function(ev) {
+    const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (a) {
+      const href = (a.getAttribute('href') || '').trim();
+      if (/^https?:\/\//i.test(href)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        console.log('EPDF_OPEN_URL:' + href);
+      }
+    }
+  });
+
+  async function init() {
+    try {
+      statusText.textContent = 'Belge okunuyor...';
+      const buf = window.__wdBufP ? await window.__wdBufP : await (await fetch('/word/doc.docx', { cache: 'no-store' })).arrayBuffer();
+      if (typeof docx === 'undefined' || typeof docx.renderAsync !== 'function') {
+        throw new Error('Word motoru yüklenemedi');
+      }
+      statusText.textContent = 'Sayfalar çiziliyor...';
+      await docx.renderAsync(buf, root, null, {
+        className: 'docx',
+        inWrapper: true,
+        ignoreWidth: false,
+        ignoreHeight: false,
+        ignoreFonts: false,
+        breakPages: true,
+        ignoreLastRenderedPageBreak: false,
+        experimental: true,
+        trimXmlDeclaration: true,
+        useBase64URL: false,
+        renderHeaders: true,
+        renderFooters: true,
+        renderFootnotes: true,
+        renderEndnotes: true
+      });
+      statusEl.style.display = 'none';
+      const pages = root.querySelectorAll('section.docx').length;
+      console.log('EPDF_WORD_READY:' + Math.max(1, pages));
+    } catch (err) {
+      showFatal(err && err.message ? err.message : err);
+    }
+  }
+  init();
+})();
+</script>
+</body>
+</html>
