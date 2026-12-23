@@ -59,9 +59,14 @@
     gap: 16px;
   }
   #doc-root section.docx {
+    position: relative;
     background: #FFFFFF !important;
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.14) !important;
     margin-bottom: 0 !important;
+  }
+  #doc-root section.docx > article {
+    position: relative;
+    z-index: 1;
   }
   #doc-root img {
     background: transparent !important;
@@ -121,10 +126,205 @@
       }
     }
   });
-function fixWingdingsSymbols() { var map = { '\uF0FC': '\u2713', '\uF050': '\u2713', '\uF052': '\u2713', '\uF0B7': '\u2022', '\uF06C': '\u2022', '\uF09F': '\u2022', '\uF0A7': '\u25AA', '\uF06E': '\u25AA', '\uF0D8': '\u27A2', '\uF0E0': '\u27A2', '\uF0F0': '\u27A2', '\uF076': '\u2756', '\uF075': '\u2756', '\uF0FE': '\u2611', '\uF0A8': '\u2610', '\uF06F': '\u25CB' }; var esc = [[/\\f0fc/gi, '\u2713'], [/\\f0b7/gi, '\u2022'], [/\\f0a7/gi, '\u25AA'], [/\\f0d8/gi, '\u27A2'], [/\\f076/gi, '\u2756'], [/\\f0fe/gi, '\u2611'], [/\\f0a8/gi, '\u2610'], [/\\f06f/gi, '\u25CB']]; var litRe = /[\uF0FC\uF050\uF052\uF0B7\uF06C\uF09F\uF0A7\uF06E\uF0D8\uF0E0\uF0F0\uF076\uF075\uF0FE\uF0A8\uF06F]/g; root.querySelectorAll('style').forEach(function(st) { var css = st.textContent || ''; css = css.replace(litRe, function(ch) { return map[ch] || ch; }); esc.forEach(function(p) { css = css.replace(p[0], p[1]); }); css = css.replace(/font-family\s*:\s*[^;]*(Wingdings|Symbol)[^;]*/gi, "font-family: 'Segoe UI Symbol', 'Noto Sans Symbols', sans-serif"); st.textContent = css; }); var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n; while ((n = w.nextNode())) { if (n.nodeValue && litRe.test(n.nodeValue)) { litRe.lastIndex = 0; n.nodeValue = n.nodeValue.replace(litRe, function(ch) { return map[ch] || ch; }); } } root.querySelectorAll('[style*="Wingdings" i], [style*="Symbol" i]').forEach(function(el) { el.style.fontFamily = "'Segoe UI Symbol', 'Noto Sans Symbols', sans-serif"; }); }
-  function fitPagesToViewport() { const vw = document.documentElement.clientWidth || window.innerWidth || 360; const availW = Math.max(240, vw - 16); root.querySelectorAll('section.docx').forEach(function(sec) { sec.style.transform = ''; if (sec.scrollWidth > sec.clientWidth + 2) { var maxTblW = 0; var tables = sec.querySelectorAll('table'); tables.forEach(function(t) { var tw = t.offsetWidth || t.scrollWidth || 0; if (tw > maxTblW) maxTblW = tw; var ml = parseFloat(window.getComputedStyle(t).marginLeft) || 0; if (ml > 0) t.style.marginLeft = '0px'; }); if (maxTblW > 0) { var pad = Math.max(16, Math.floor((sec.clientWidth - maxTblW) / 2)) + 'px'; sec.style.paddingLeft = pad; sec.style.paddingRight = pad; } } const pw = Math.max(sec.offsetWidth || 794, sec.scrollWidth || 794); const ph = Math.max(sec.offsetHeight || 1123, sec.scrollHeight || 1123); const scale = Math.min(1, availW / pw); let holder = sec.parentElement && sec.parentElement.classList.contains('epdf-page-holder') ? sec.parentElement : null; if (!holder) { holder = document.createElement('div'); holder.className = 'epdf-page-holder'; sec.parentNode.insertBefore(holder, sec); holder.appendChild(sec); } holder.style.width = Math.round(pw * scale) + 'px'; holder.style.height = Math.round(ph * scale) + 'px'; sec.style.transformOrigin = 'top left'; sec.style.transform = 'scale(' + scale + ')'; sec.style.boxShadow = 'none'; sec.style.margin = '0'; }); }
-  
-  function paginateOverflowingSections() { const sections = Array.from(root.querySelectorAll('section.docx')); sections.forEach(function(sec) { const cs = getComputedStyle(sec); const targetH = parseFloat(cs.minHeight) || 1123; const padBot = parseFloat(cs.paddingBottom) || 40; if (sec.scrollHeight <= targetH + 35) return; const art = sec.querySelector('article') || sec; const children = Array.from(art.children); if (children.length < 2) return; let curSec = sec; let curArt = art; let secTop = curSec.getBoundingClientRect().top; let itemsOnPage = 0; children.forEach(function(el) { const r = el.getBoundingClientRect(); if (itemsOnPage > 0 && (r.bottom - secTop) > (targetH - padBot + 15)) { const newSec = document.createElement('section'); newSec.className = sec.className; const styleAttr = sec.getAttribute('style'); if (styleAttr) newSec.setAttribute('style', styleAttr); const newArt = document.createElement('article'); if (art !== sec && art.className) newArt.className = art.className; newSec.appendChild(newArt); curSec.parentNode.insertBefore(newSec, curSec.nextSibling); curSec = newSec; curArt = newArt; secTop = curSec.getBoundingClientRect().top; itemsOnPage = 0; } if (el.parentNode !== curArt) curArt.appendChild(el); itemsOnPage++; }); }); } async function init() {
+
+  function waitForImages(timeoutMs) {
+    var imgs = Array.from(root.querySelectorAll('img'));
+    if (!imgs.length) return Promise.resolve();
+    return new Promise(function(resolve) {
+      var done = false;
+      var finish = function() { if (!done) { done = true; resolve(); } };
+      var timer = setTimeout(finish, timeoutMs || 1500);
+      var pending = 0;
+      imgs.forEach(function(img) {
+        if (img.complete) return;
+        pending++;
+        var onEnd = function() {
+          pending--;
+          if (pending <= 0) { clearTimeout(timer); finish(); }
+        };
+        img.addEventListener('load', onEnd, { once: true });
+        img.addEventListener('error', onEnd, { once: true });
+      });
+      if (pending === 0) { clearTimeout(timer); finish(); }
+    });
+  }
+
+  function fixWingdingsSymbols() {
+    var map = { '\uF0FC': '\u2713', '\uF050': '\u2713', '\uF052': '\u2713', '\uF0B7': '\u2022', '\uF06C': '\u2022', '\uF09F': '\u2022', '\uF0A7': '\u25AA', '\uF06E': '\u25AA', '\uF0D8': '\u27A2', '\uF0E0': '\u27A2', '\uF0F0': '\u27A2', '\uF076': '\u2756', '\uF075': '\u2756', '\uF0FE': '\u2611', '\uF0A8': '\u2610', '\uF06F': '\u25CB' };
+    var esc = [[/\\f0fc/gi, '\u2713'], [/\\f0b7/gi, '\u2022'], [/\\f0a7/gi, '\u25AA'], [/\\f0d8/gi, '\u27A2'], [/\\f076/gi, '\u2756'], [/\\f0fe/gi, '\u2611'], [/\\f0a8/gi, '\u2610'], [/\\f06f/gi, '\u25CB']];
+    var litRe = /[\uF0FC\uF050\uF052\uF0B7\uF06C\uF09F\uF0A7\uF06E\uF0D8\uF0E0\uF0F0\uF076\uF075\uF0FE\uF0A8\uF06F]/g;
+    root.querySelectorAll('style').forEach(function(st) {
+      var css = st.textContent || '';
+      css = css.replace(litRe, function(ch) { return map[ch] || ch; });
+      esc.forEach(function(p) { css = css.replace(p[0], p[1]); });
+      css = css.replace(/font-family\s*:\s*[^;]*(Wingdings|Symbol)[^;]*/gi, "font-family: 'Segoe UI Symbol', 'Noto Sans Symbols', sans-serif");
+      st.textContent = css;
+    });
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
+    while ((n = w.nextNode())) {
+      if (n.nodeValue && litRe.test(n.nodeValue)) {
+        litRe.lastIndex = 0;
+        n.nodeValue = n.nodeValue.replace(litRe, function(ch) { return map[ch] || ch; });
+      }
+    }
+    root.querySelectorAll('[style*="Wingdings" i], [style*="Symbol" i]').forEach(function(el) {
+      el.style.fontFamily = "'Segoe UI Symbol', 'Noto Sans Symbols', sans-serif";
+    });
+  }
+
+  function normalizeHeadersAndFooters() {
+    root.querySelectorAll('section.docx').forEach(function(sec) {
+      sec.style.position = 'relative';
+      var cs = getComputedStyle(sec);
+      var padTop = parseFloat(cs.paddingTop) || 72;
+      var padRight = parseFloat(cs.paddingRight) || 72;
+      var padBottom = parseFloat(cs.paddingBottom) || 72;
+      var padLeft = parseFloat(cs.paddingLeft) || 72;
+      var art = sec.querySelector(':scope > article');
+      if (art) {
+        art.style.position = 'relative';
+        art.style.zIndex = '1';
+      }
+      var hdr = sec.querySelector(':scope > header');
+      if (hdr) {
+        var hdrHasTallImg = Array.from(hdr.querySelectorAll('img')).some(function(img) {
+          return (img.offsetHeight || img.naturalHeight || 0) > 140;
+        });
+        if (hdr.offsetHeight > Math.max(padTop + 30, 140) || hdrHasTallImg) {
+          hdr.style.position = 'absolute';
+          hdr.style.top = '0';
+          hdr.style.left = '0';
+          hdr.style.right = '0';
+          hdr.style.bottom = '0';
+          hdr.style.padding = Math.min(padTop, 36) + 'px ' + padRight + 'px 0 ' + padLeft + 'px';
+          hdr.style.margin = '0';
+          hdr.style.overflow = 'hidden';
+          hdr.style.pointerEvents = 'none';
+          hdr.style.zIndex = '0';
+          hdr.dataset.epdfBg = '1';
+        }
+      }
+      var ftr = sec.querySelector(':scope > footer');
+      if (ftr) {
+        var ftrHasTallImg = Array.from(ftr.querySelectorAll('img')).some(function(img) {
+          return (img.offsetHeight || img.naturalHeight || 0) > 140;
+        });
+        if (ftr.offsetHeight > Math.max(padBottom + 40, 160) || ftrHasTallImg) {
+          ftr.style.position = 'absolute';
+          ftr.style.bottom = '0';
+          ftr.style.left = '0';
+          ftr.style.right = '0';
+          ftr.style.padding = '0 ' + padRight + 'px ' + Math.min(padBottom, 28) + 'px ' + padLeft + 'px';
+          ftr.style.margin = '0';
+          ftr.style.overflow = 'hidden';
+          ftr.style.pointerEvents = 'none';
+          ftr.style.zIndex = '0';
+          ftr.dataset.epdfBg = '1';
+        } else {
+          ftr.style.position = 'relative';
+          ftr.style.zIndex = '1';
+          ftr.style.marginTop = 'auto';
+        }
+      }
+    });
+  }
+
+  function removeEmptyGhostSections() {
+    var sections = Array.from(root.querySelectorAll('section.docx'));
+    if (sections.length <= 1) return;
+    sections.forEach(function(sec) {
+      if (root.querySelectorAll('section.docx').length <= 1) return;
+      var art = sec.querySelector(':scope > article') || sec;
+      var txt = (art.textContent || '').replace(/[\s\u00A0\u200B]+/g, '');
+      var hasMedia = !!art.querySelector('img, svg, table, canvas, video, iframe');
+      if (!txt && !hasMedia) {
+        sec.remove();
+      }
+    });
+  }
+
+  function paginateOverflowingSections() {
+    var sections = Array.from(root.querySelectorAll('section.docx'));
+    sections.forEach(function(sec) {
+      var cs = getComputedStyle(sec);
+      var targetH = parseFloat(cs.minHeight) || 1123;
+      var padBot = parseFloat(cs.paddingBottom) || 40;
+      if (sec.scrollHeight <= targetH + 45) return;
+      var art = sec.querySelector(':scope > article') || sec;
+      var children = Array.from(art.children);
+      if (children.length < 2) return;
+      var bgHdr = sec.querySelector(':scope > header[data-epdf-bg="1"]');
+      var origFtr = sec.querySelector(':scope > footer');
+      var curSec = sec;
+      var curArt = art;
+      var secTop = curSec.getBoundingClientRect().top;
+      var itemsOnPage = 0;
+      children.forEach(function(el) {
+        var r = el.getBoundingClientRect();
+        if (itemsOnPage > 0 && (r.bottom - secTop) > (targetH - padBot + 20)) {
+          var newSec = document.createElement('section');
+          newSec.className = sec.className;
+          var styleAttr = sec.getAttribute('style');
+          if (styleAttr) newSec.setAttribute('style', styleAttr);
+          if (bgHdr) newSec.appendChild(bgHdr.cloneNode(true));
+          var newArt = document.createElement('article');
+          if (art !== sec && art.className) newArt.className = art.className;
+          newArt.style.position = 'relative';
+          newArt.style.zIndex = '1';
+          newSec.appendChild(newArt);
+          if (origFtr) newSec.appendChild(origFtr.cloneNode(true));
+          curSec.parentNode.insertBefore(newSec, curSec.nextSibling);
+          curSec = newSec;
+          curArt = newArt;
+          secTop = curSec.getBoundingClientRect().top;
+          itemsOnPage = 0;
+        }
+        if (el.parentNode !== curArt) curArt.appendChild(el);
+        itemsOnPage++;
+      });
+    });
+  }
+
+  function fitPagesToViewport() {
+    const vw = document.documentElement.clientWidth || window.innerWidth || 360;
+    const availW = Math.max(240, vw - 16);
+    root.querySelectorAll('section.docx').forEach(function(sec) {
+      sec.style.transform = '';
+      if (sec.scrollWidth > sec.clientWidth + 2) {
+        var maxTblW = 0;
+        var tables = sec.querySelectorAll('table');
+        tables.forEach(function(t) {
+          var tw = t.offsetWidth || t.scrollWidth || 0;
+          if (tw > maxTblW) maxTblW = tw;
+          var ml = parseFloat(window.getComputedStyle(t).marginLeft) || 0;
+          if (ml > 0) t.style.marginLeft = '0px';
+        });
+        if (maxTblW > 0) {
+          var pad = Math.max(16, Math.floor((sec.clientWidth - maxTblW) / 2)) + 'px';
+          sec.style.paddingLeft = pad;
+          sec.style.paddingRight = pad;
+        }
+      }
+      const pw = Math.max(sec.offsetWidth || 794, sec.scrollWidth || 794);
+      const ph = Math.max(sec.offsetHeight || 1123, sec.scrollHeight || 1123);
+      const scale = Math.min(1, availW / pw);
+      let holder = sec.parentElement && sec.parentElement.classList.contains('epdf-page-holder') ? sec.parentElement : null;
+      if (!holder) {
+        holder = document.createElement('div');
+        holder.className = 'epdf-page-holder';
+        sec.parentNode.insertBefore(holder, sec);
+        holder.appendChild(sec);
+      }
+      holder.style.width = Math.round(pw * scale) + 'px';
+      holder.style.height = Math.round(ph * scale) + 'px';
+      sec.style.transformOrigin = 'top left';
+      sec.style.transform = 'scale(' + scale + ')';
+      sec.style.boxShadow = 'none';
+      sec.style.margin = '0';
+    });
+  }
+
+  async function init() {
     try {
       statusText.textContent = 'Belge okunuyor...';
       const buf = window.__wdBufP ? await window.__wdBufP : await (await fetch('/word/doc.docx', { cache: 'no-store' })).arrayBuffer();
@@ -148,7 +348,14 @@ function fixWingdingsSymbols() { var map = { '\uF0FC': '\u2713', '\uF050': '\u27
         renderFootnotes: true,
         renderEndnotes: true
       });
-      fixWingdingsSymbols(); paginateOverflowingSections(); fitPagesToViewport(); setTimeout(fitPagesToViewport, 150); window.addEventListener('resize', fitPagesToViewport);
+      await waitForImages(1500);
+      fixWingdingsSymbols();
+      normalizeHeadersAndFooters();
+      removeEmptyGhostSections();
+      paginateOverflowingSections();
+      fitPagesToViewport();
+      setTimeout(fitPagesToViewport, 200);
+      window.addEventListener('resize', fitPagesToViewport);
       statusEl.style.display = 'none';
       const pages = root.querySelectorAll('section.docx').length;
       console.log('EPDF_WORD_READY:' + Math.max(1, pages));
