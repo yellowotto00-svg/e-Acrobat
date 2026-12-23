@@ -1343,7 +1343,7 @@ val assetLoader = WebViewAssetLoader.Builder()
 .build()
 
 WebView(ctx).apply { layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
-webViewRef = this; setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null); setBackgroundColor(android.graphics.Color.parseColor("#EEF0F4"))
+webViewRef = this; setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null); setBackgroundColor(android.graphics.Color.parseColor("#EEF0F4")); setOnTouchListener { v, ev -> if (ev.pointerCount > 1 || v.canScrollHorizontally(-1) || v.canScrollHorizontally(1)) { v.parent?.requestDisallowInterceptTouchEvent(true) }; false }
 settings.apply {
 builtInZoomControls = true
 displayZoomControls = false
