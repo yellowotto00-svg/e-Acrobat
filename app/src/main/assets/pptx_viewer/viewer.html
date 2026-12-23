@@ -53,8 +53,8 @@
       font-family: 'Calibri', system-ui, -apple-system, Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
       -webkit-overflow-scrolling: touch;
-      touch-action: pan-y pinch-zoom;
-      overflow-x: hidden;
+      touch-action: pan-x pan-y pinch-zoom;
+      overflow-x: visible;
     }
     #status {
       padding: 48px 20px;
@@ -422,7 +422,17 @@
         else if (viewer && typeof viewer.dispose === 'function') viewer.dispose();
       } catch (_) {}
     });
-
+    document.addEventListener('visibilitychange', () => {
+      try {
+        if (document.hidden) {
+          if (observer) observer.disconnect();
+          if (domObserver) domObserver.disconnect();
+          } else if (!isClosed && container.children.length > 0) {
+          setupSlideObserver();
+        }
+        } catch (_) {}
+      });
+    
     async function readCachedDeck(key) {
       try {
         if (!key || typeof caches === 'undefined') return null;
