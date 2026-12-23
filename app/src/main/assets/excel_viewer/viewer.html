@@ -286,7 +286,7 @@
           row.eachCell({ includeEmpty: false }, (cell) => {
             if (found) return;
             const d = extractCellDisplay(cell);
-            if (trLower(d.text).includes(qLower) || trLower(d.formula).includes(qLower)) found = true;
+            if (trLower(d.text).includes(qLower) || (qLower.startsWith('=') && trLower(d.formula).includes(qLower))) found = true;
           });
         });
         if (found) return i;
@@ -321,7 +321,7 @@
       const td = tds[i];
       const txt = trLower(td.dataset.val || td.textContent || '');
       const f = trLower(td.dataset.formula || '');
-      if (txt.includes(currentQuery) || (f && f.includes(currentQuery))) {
+      if (txt.includes(currentQuery) || (currentQuery.startsWith('=') && f && f.includes(currentQuery))) {
         td.classList.add('xl-match');
         matchCells.push(td);
       }
