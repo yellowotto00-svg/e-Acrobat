@@ -11,12 +11,12 @@
   @font-face { font-family: 'Calibri'; src: url('../pptx_viewer/fonts/carlito-latin-ext-700-normal.woff2') format('woff2'); font-weight: 700; font-style: normal; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; padding: 0; background: #FFFFFF; color: #111827; font-family: 'Calibri', 'Carlito', 'Segoe UI', Roboto, Arial, sans-serif; font-size: 11pt; touch-action: pan-x pan-y pinch-zoom; }
-  #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: #F8FAFC; color: #334155; font-size: 14px; z-index: 9999; }
+  #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: #F8FAFC; color: #334155; font-size: 14px; z-index: 9999; padding: 20px; text-align: center; }
   .spinner { width: 30px; height: 30px; border: 3px solid #E2E8F0; border-top-color: #217346; border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #sheet-wrap { position: relative; display: inline-block; min-width: 100%; background: #FFFFFF; }
   table.xl-grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; background: #FFFFFF; }
-  table.xl-grid th, table.xl-grid td { padding: 2px 5px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; line-height: 1.25; }
+  table.xl-grid th, table.xl-grid td { padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; line-height: 1.28; }
   table.xl-grid.show-grid td { border-right: 1px solid #D4D4D4; border-bottom: 1px solid #D4D4D4; }
   table.xl-grid th.xl-corner { position: sticky; top: 0; left: 0; z-index: 40; width: 42px; min-width: 42px; height: 24px; background: #F3F4F6; border-right: 1px solid #C6C6C6; border-bottom: 1px solid #C6C6C6; }
   table.xl-grid th.xl-col-hdr { position: sticky; top: 0; z-index: 25; height: 24px; background: #F3F4F6; color: #374151; font-size: 11px; font-weight: 600; text-align: center; vertical-align: middle; border-right: 1px solid #C6C6C6; border-bottom: 1px solid #C6C6C6; user-select: none; }
@@ -52,6 +52,18 @@
   const fileUrl = params.get('file') || '/excel/book.xlsx';
   const ext = (params.get('ext') || 'xlsx').toLowerCase();
 
+  function showFatal(msg) {
+    statusEl.style.display = 'flex';
+    statusEl.innerHTML = '<div style="color:#B91C1C;font-weight:600;max-width:340px;">Excel dosyası açılamadı:<br><span style="font-weight:400;font-size:12px;">' + String(msg || 'Bilinmeyen hata') + '</span></div>';
+    console.log('EPDF_EXCEL_ERR:' + String(msg || 'Bilinmeyen hata'));
+  }
+  window.addEventListener('error', function(ev) {
+    if (!wrap.children.length) showFatal(ev && ev.message ? ev.message : 'Betik hatası');
+  });
+  window.addEventListener('unhandledrejection', function(ev) {
+    if (!wrap.children.length) showFatal(ev && ev.reason ? (ev.reason.message || ev.reason) : 'Yükleme hatası');
+  });
+
   const INDEXED_COLORS = [
     '#000000','#FFFFFF','#FF0000','#00FF00','#0000FF','#FFFF00','#FF00FF','#00FFFF',
     '#000000','#FFFFFF','#FF0000','#00FF00','#0000FF','#FFFF00','#FF00FF','#00FFFF',
@@ -68,6 +80,7 @@
   ];
   let isDate1904 = false;
   let mode = 'exceljs';
+  let rawBuffer = null;
   let ejWorkbook = null;
   let sjWorkbook = null;
   let sheetsMeta = [];
@@ -78,17 +91,21 @@
   let matchIdx = -1;
   let currentQuery = '';
 
+  function trLower(s) {
+    try { return String(s || '').toLocaleLowerCase('tr-TR'); }
+    catch (_) { return String(s || '').toLowerCase(); }
+  }
   function colToLetter(c) {
-    let s = '';
-    let n = c;
-    while (n > 0) {
-      const m = (n - 1) % 26;
-      s = String.fromCharCode(65 + m) + s;
-      n = Math.floor((n - 1) / 26);
-    }
+    let s = '', n = c;
+    while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
     return s;
   }
-
+  function letterToCol(letters) {
+    let n = 0;
+    const up = String(letters || '').toUpperCase();
+    for (let i = 0; i < up.length; i++) n = n * 26 + (up.charCodeAt(i) - 64);
+    return n;
+  }
   function applyTint(hex, tint) {
     if (!hex || typeof tint !== 'number' || tint === 0) return hex;
     const clean = hex.replace('#', '');
@@ -106,29 +123,24 @@
       else h = (r - g) / d + 4;
       h /= 6;
     }
-    if (tint < 0) l = l * (1 + tint);
-    else l = l * (1 - tint) + tint;
+    l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint;
     l = Math.max(0, Math.min(1, l));
     function hue2rgb(p, q, t) {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      if (t < 1 / 6) return p + (q - p) * 6 * t;
-      if (t < 1 / 2) return q;
-      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      if (t < 0) t += 1; if (t > 1) t -= 1;
+      if (t < 1/6) return p + (q - p) * 6 * t;
+      if (t < 1/2) return q;
+      if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
       return p;
     }
     if (s === 0) { r = g = b = l; }
     else {
       const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
       const p = 2 * l - q;
-      r = hue2rgb(p, q, h + 1 / 3);
-      g = hue2rgb(p, q, h);
-      b = hue2rgb(p, q, h - 1 / 3);
+      r = hue2rgb(p, q, h + 1/3); g = hue2rgb(p, q, h); b = hue2rgb(p, q, h - 1/3);
     }
     const toHex = v => Math.round(v * 255).toString(16).padStart(2, '0');
     return '#' + toHex(r) + toHex(g) + toHex(b);
   }
-
   function resolveColor(c) {
     if (!c) return null;
     if (c.argb && typeof c.argb === 'string') {
@@ -140,36 +152,27 @@
       if (a.length === 6) return '#' + a;
     }
     if (typeof c.theme === 'number') {
-      const base = THEME_COLORS[c.theme] || '#000000';
-      return applyTint(base, c.tint || 0);
+      return applyTint(THEME_COLORS[c.theme] || '#000000', c.tint || 0);
     }
     if (typeof c.indexed === 'number' && c.indexed >= 0 && c.indexed < INDEXED_COLORS.length) {
       return INDEXED_COLORS[c.indexed];
     }
     return null;
   }
-
   function borderCss(b) {
     if (!b || !b.style) return null;
     const color = resolveColor(b.color) || '#000000';
     switch (b.style) {
       case 'thin': return '1px solid ' + color;
-      case 'hair': return '1px dotted ' + color;
-      case 'dotted': return '1px dotted ' + color;
-      case 'dashed': return '1px dashed ' + color;
-      case 'dashDot':
-      case 'dashDotDot': return '1px dashed ' + color;
+      case 'hair': case 'dotted': return '1px dotted ' + color;
+      case 'dashed': case 'dashDot': case 'dashDotDot': return '1px dashed ' + color;
       case 'medium': return '2px solid ' + color;
-      case 'mediumDashed':
-      case 'mediumDashDot':
-      case 'mediumDashDotDot':
-      case 'slantDashDot': return '2px dashed ' + color;
+      case 'mediumDashed': case 'mediumDashDot': case 'mediumDashDotDot': case 'slantDashDot': return '2px dashed ' + color;
       case 'thick': return '3px solid ' + color;
       case 'double': return '3px double ' + color;
       default: return '1px solid ' + color;
     }
   }
-
   async function extractThemeAndMeta(buf) {
     try {
       if (typeof JSZip === 'undefined') return;
@@ -199,7 +202,6 @@
       }
     } catch (_) {}
   }
-
   function formatValueWithSsf(val, numFmt) {
     if (val === null || val === undefined) return '';
     if (typeof val === 'boolean') return val ? 'DOĞRU' : 'YANLIŞ';
@@ -207,73 +209,53 @@
       if (window.XLSX && XLSX.SSF && numFmt && numFmt !== 'General') {
         try {
           const epoch = isDate1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-          const serial = (val.getTime() - epoch) / 86400000;
-          return XLSX.SSF.format(numFmt, serial);
+          return XLSX.SSF.format(numFmt, (val.getTime() - epoch) / 86400000);
         } catch (_) {}
       }
       const d = String(val.getUTCDate()).padStart(2, '0');
       const m = String(val.getUTCMonth() + 1).padStart(2, '0');
       const y = val.getUTCFullYear();
       const hh = val.getUTCHours(), mm = val.getUTCMinutes();
-      return (hh || mm) ? `${d}.${m}.${y} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` : `${d}.${m}.${y}`;
+      return (hh || mm) ? (d + '.' + m + '.' + y + ' ' + String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0')) : (d + '.' + m + '.' + y);
     }
     if (typeof val === 'number') {
       if (window.XLSX && XLSX.SSF && numFmt && numFmt !== 'General') {
         try { return XLSX.SSF.format(numFmt, val, { date1904: isDate1904 }); } catch (_) {}
       }
-      if (Number.isInteger(val)) return String(val);
-      return String(Math.round(val * 1e6) / 1e6);
+      return Number.isInteger(val) ? String(val) : String(Math.round(val * 1e6) / 1e6);
     }
     return String(val);
   }
-
   function extractCellDisplay(cell) {
-    const v = cell.value;
+    const v = cell ? cell.value : null;
     if (v === null || v === undefined) return { text: '', formula: '', rich: null, href: null, isNum: false, isBool: false };
     if (typeof v === 'object') {
-      if (v instanceof Date) {
-        return { text: formatValueWithSsf(v, cell.numFmt), formula: '', rich: null, href: null, isNum: true, isBool: false };
-      }
-      if (Array.isArray(v.richText)) {
-        const plain = v.richText.map(r => r.text || '').join('');
-        return { text: plain, formula: '', rich: v.richText, href: null, isNum: false, isBool: false };
-      }
+      if (v instanceof Date) return { text: formatValueWithSsf(v, cell.numFmt), formula: '', rich: null, href: null, isNum: true, isBool: false };
+      if (Array.isArray(v.richText)) return { text: v.richText.map(r => r.text || '').join(''), formula: '', rich: v.richText, href: null, isNum: false, isBool: false };
       if (v.hyperlink) {
-        const t = typeof v.text === 'object' && v.text && Array.isArray(v.text.richText)
-          ? v.text.richText.map(r => r.text || '').join('')
-          : (v.text || v.hyperlink);
+        const t = typeof v.text === 'object' && v.text && Array.isArray(v.text.richText) ? v.text.richText.map(r => r.text || '').join('') : (v.text || v.hyperlink);
         return { text: String(t), formula: '', rich: null, href: String(v.hyperlink), isNum: false, isBool: false };
       }
       if ('formula' in v || 'sharedFormula' in v) {
         const res = v.result;
         const fStr = v.formula ? '=' + v.formula : '';
-        if (res && typeof res === 'object' && 'error' in res) {
-          return { text: String(res.error), formula: fStr, rich: null, href: null, isNum: false, isBool: false };
-        }
-        return {
-          text: formatValueWithSsf(res, cell.numFmt),
-          formula: fStr,
-          rich: null,
-          href: null,
-          isNum: typeof res === 'number' || res instanceof Date,
-          isBool: typeof res === 'boolean'
-        };
+        if (res && typeof res === 'object' && 'error' in res) return { text: String(res.error), formula: fStr, rich: null, href: null, isNum: false, isBool: false };
+        return { text: formatValueWithSsf(res, cell.numFmt), formula: fStr, rich: null, href: null, isNum: typeof res === 'number' || res instanceof Date, isBool: typeof res === 'boolean' };
       }
-      if ('error' in v) {
-        return { text: String(v.error), formula: '', rich: null, href: null, isNum: false, isBool: false };
-      }
-      if ('text' in v) {
-        return { text: String(v.text), formula: '', rich: null, href: null, isNum: false, isBool: false };
-      }
+      if ('error' in v) return { text: String(v.error), formula: '', rich: null, href: null, isNum: false, isBool: false };
+      if ('text' in v) return { text: String(v.text), formula: '', rich: null, href: null, isNum: false, isBool: false };
     }
-    return {
-      text: formatValueWithSsf(v, cell.numFmt),
-      formula: '',
-      rich: null,
-      href: null,
-      isNum: typeof v === 'number',
-      isBool: typeof v === 'boolean'
-    };
+    return { text: formatValueWithSsf(v, cell.numFmt), formula: '', rich: null, href: null, isNum: typeof v === 'number', isBool: typeof v === 'boolean' };
+  }
+
+  function notifyCell(ref, display) {
+    console.log('EPDF_EXCEL_CELL:' + JSON.stringify({ ref: ref, text: display }));
+  }
+  function notifySearch(cur, tot) {
+    console.log('EPDF_EXCEL_SEARCH:' + cur + '/' + tot);
+  }
+  function notifySheets(meta, active) {
+    console.log('EPDF_EXCEL_SHEETS:' + JSON.stringify({ active: active, sheets: meta }));
   }
 
   function selectCell(td) {
@@ -282,34 +264,63 @@
     document.querySelectorAll('.xl-hdr-active').forEach(el => el.classList.remove('xl-hdr-active'));
     selectedTd = td;
     td.classList.add('xl-selected');
-    const r = td.dataset.r, c = td.dataset.c;
-    const ch = document.getElementById('col-hdr-' + c);
-    const rh = document.getElementById('row-hdr-' + r);
+    const ch = document.getElementById('col-hdr-' + td.dataset.c);
+    const rh = document.getElementById('row-hdr-' + td.dataset.r);
     if (ch) ch.classList.add('xl-hdr-active');
     if (rh) rh.classList.add('xl-hdr-active');
     const ref = td.dataset.ref || 'A1';
     const formula = td.dataset.formula || '';
     const val = td.dataset.val || td.textContent || '';
-    const display = formula ? (formula + '  →  ' + val) : val;
-    if (window.ExcelBridge && typeof window.ExcelBridge.onCellSelected === 'function') {
-      window.ExcelBridge.onCellSelected(ref, display);
-    }
+    notifyCell(ref, formula ? (formula + '  →  ' + val) : val);
   }
 
-  function applySearch(q) {
-    currentQuery = (q || '').trim().toLowerCase();
+  function findSheetWithQuery(qLower) {
+    if (mode === 'exceljs' && ejWorkbook) {
+      for (let i = 0; i < ejWorkbook.worksheets.length; i++) {
+        if (i === activeSheetIdx) continue;
+        let found = false;
+        const ws = ejWorkbook.worksheets[i];
+        ws.eachRow({ includeEmpty: false }, (row) => {
+          if (found) return;
+          row.eachCell({ includeEmpty: false }, (cell) => {
+            if (found) return;
+            const d = extractCellDisplay(cell);
+            if (trLower(d.text).includes(qLower) || trLower(d.formula).includes(qLower)) found = true;
+          });
+        });
+        if (found) return i;
+      }
+    } else if (sjWorkbook) {
+      for (let i = 0; i < sjWorkbook.SheetNames.length; i++) {
+        if (i === activeSheetIdx) continue;
+        const ws = sjWorkbook.Sheets[sjWorkbook.SheetNames[i]];
+        if (!ws) continue;
+        for (const k of Object.keys(ws)) {
+          if (k[0] === '!') continue;
+          const cell = ws[k];
+          const txt = cell ? (cell.w !== undefined ? String(cell.w) : String(cell.v || '')) : '';
+          if (trLower(txt).includes(qLower)) return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  function applySearch(q, allowCrossSheet) {
+    currentQuery = trLower((q || '').trim());
     matchCells.forEach(td => td.classList.remove('xl-match', 'xl-match-active'));
     matchCells = [];
     matchIdx = -1;
     if (!currentQuery) {
-      if (window.ExcelBridge && window.ExcelBridge.onSearchStatus) window.ExcelBridge.onSearchStatus(0, 0);
+      notifySearch(0, 0);
       return;
     }
     const tds = wrap.querySelectorAll('td[data-ref]');
     for (let i = 0; i < tds.length; i++) {
       const td = tds[i];
-      const txt = (td.dataset.val || td.textContent || '').toLowerCase();
-      if (txt.includes(currentQuery)) {
+      const txt = trLower(td.dataset.val || td.textContent || '');
+      const f = trLower(td.dataset.formula || '');
+      if (txt.includes(currentQuery) || (f && f.includes(currentQuery))) {
         td.classList.add('xl-match');
         matchCells.push(td);
       }
@@ -319,13 +330,22 @@
       matchCells[0].classList.add('xl-match-active');
       matchCells[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
       selectCell(matchCells[0]);
-    }
-    if (window.ExcelBridge && window.ExcelBridge.onSearchStatus) {
-      window.ExcelBridge.onSearchStatus(matchCells.length > 0 ? 1 : 0, matchCells.length);
+      notifySearch(1, matchCells.length);
+    } else if (allowCrossSheet && sheetsMeta.length > 1) {
+      const otherIdx = findSheetWithQuery(currentQuery);
+      if (otherIdx >= 0) {
+        activeSheetIdx = otherIdx;
+        notifySheets(sheetsMeta, otherIdx);
+        window.excelSelectSheet(otherIdx, true);
+        return;
+      }
+      notifySearch(0, 0);
+    } else {
+      notifySearch(0, 0);
     }
   }
 
-  window.excelSearch = function(q) { applySearch(q); };
+  window.excelSearch = function(q) { applySearch(q, true); };
   window.excelJumpMatch = function(delta) {
     if (!matchCells.length) return;
     if (matchIdx >= 0 && matchCells[matchIdx]) matchCells[matchIdx].classList.remove('xl-match-active');
@@ -334,9 +354,7 @@
     td.classList.add('xl-match-active');
     td.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
     selectCell(td);
-    if (window.ExcelBridge && window.ExcelBridge.onSearchStatus) {
-      window.ExcelBridge.onSearchStatus(matchIdx + 1, matchCells.length);
-    }
+    notifySearch(matchIdx + 1, matchCells.length);
   };
 
   function renderExcelJsSheet(sheetIdx) {
@@ -350,15 +368,22 @@
     const ws = ejWorkbook.worksheets[sheetIdx];
     if (!ws) return;
 
-    const MAX_ROWS = 5000;
-    const MAX_COLS = 120;
-    const rawRows = Math.max(ws.rowCount || 0, ws.actualRowCount || 0, 1);
-    const rawCols = Math.max(ws.columnCount || 0, ws.actualColumnCount || 0, 1);
+    let rawRows = Math.max(ws.rowCount || 0, ws.actualRowCount || 0);
+    let rawCols = Math.max(ws.columnCount || 0, ws.actualColumnCount || 0);
+    if (rawRows === 0 || rawCols === 0) {
+      ws.eachRow({ includeEmpty: false }, (row, rNum) => {
+        if (rNum > rawRows) rawRows = rNum;
+        row.eachCell({ includeEmpty: false }, (_, cNum) => { if (cNum > rawCols) rawCols = cNum; });
+      });
+    }
+    rawRows = Math.max(rawRows, 1);
+    rawCols = Math.max(rawCols, 1);
+
+    const MAX_ROWS = 5000, MAX_COLS = 120;
     const rowCount = Math.min(rawRows, MAX_ROWS);
     const colCount = Math.min(rawCols, MAX_COLS);
-
     if (rawRows > MAX_ROWS || rawCols > MAX_COLS) {
-      truncNote.textContent = `Performans için ilk ${rowCount} satır × ${colCount} sütun gösteriliyor (toplam: ${rawRows} × ${rawCols}).`;
+      truncNote.textContent = 'İlk ' + rowCount + ' satır × ' + colCount + ' sütun gösteriliyor (toplam: ' + rawRows + ' × ' + rawCols + ').';
       truncNote.style.display = 'block';
     }
 
@@ -367,20 +392,16 @@
     const frozenCols = view.state === 'frozen' ? Math.min(view.xSplit || 0, 6) : 0;
     const frozenRows = view.state === 'frozen' ? Math.min(view.ySplit || 0, 8) : 0;
 
-    // Parse merged cells map
     const mergeMaster = new Map();
     const mergeHidden = new Set();
     const mergesList = (ws.model && Array.isArray(ws.model.merges)) ? ws.model.merges : [];
     for (const rng of mergesList) {
       const m = String(rng).match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
       if (!m) continue;
-      const c1 = XLSX.utils.decode_col(m[1].toUpperCase()) + 1;
-      const r1 = parseInt(m[2], 10);
-      const c2 = XLSX.utils.decode_col(m[3].toUpperCase()) + 1;
-      const r2 = parseInt(m[4], 10);
+      const c1 = letterToCol(m[1]), r1 = parseInt(m[2], 10);
+      const c2 = letterToCol(m[3]), r2 = parseInt(m[4], 10);
       if (r1 > rowCount || c1 > colCount) continue;
-      const endR = Math.min(r2, rowCount);
-      const endC = Math.min(c2, colCount);
+      const endR = Math.min(r2, rowCount), endC = Math.min(c2, colCount);
       mergeMaster.set(r1 + ':' + c1, { rowSpan: endR - r1 + 1, colSpan: endC - c1 + 1, endR, endC });
       for (let rr = r1; rr <= endR; rr++) {
         for (let cc = c1; cc <= endC; cc++) {
@@ -389,58 +410,41 @@
       }
     }
 
-    // Column widths & left offsets for sticky/images
-    const colWidths = new Array(colCount + 1).fill(84);
+    const colWidths = new Array(colCount + 1).fill(86);
     const colHidden = new Array(colCount + 1).fill(false);
     const colLeft = new Array(colCount + 2).fill(42);
     for (let c = 1; c <= colCount; c++) {
       const col = ws.getColumn(c);
-      if (col && col.hidden) {
-        colHidden[c] = true;
-        colWidths[c] = 0;
-      } else if (col && typeof col.width === 'number' && col.width > 0) {
-        colWidths[c] = Math.max(24, Math.min(480, Math.round(col.width * 7.6 + 10)));
-      } else {
-        colWidths[c] = 84;
-      }
+      if (col && col.hidden) { colHidden[c] = true; colWidths[c] = 0; }
+      else if (col && typeof col.width === 'number' && col.width > 0) colWidths[c] = Math.max(24, Math.min(480, Math.round(col.width * 7.6 + 10)));
+      else colWidths[c] = 86;
       colLeft[c + 1] = colLeft[c] + colWidths[c];
     }
 
-    // Row heights & top offsets for sticky/images
     const defaultRowH = Math.round(((ws.properties && ws.properties.defaultRowHeight) || 15) * 1.45);
     const rowHeights = new Array(rowCount + 1).fill(defaultRowH);
     const rowTop = new Array(rowCount + 2).fill(24);
     for (let r = 1; r <= rowCount; r++) {
       const row = ws.getRow(r);
       if (row && row.hidden) rowHeights[r] = 0;
-      else if (row && typeof row.height === 'number' && row.height > 0) {
-        rowHeights[r] = Math.max(18, Math.round(row.height * 1.38));
-      } else {
-        rowHeights[r] = Math.max(22, defaultRowH);
-      }
+      else if (row && typeof row.height === 'number' && row.height > 0) rowHeights[r] = Math.max(18, Math.round(row.height * 1.38));
+      else rowHeights[r] = Math.max(22, defaultRowH);
       rowTop[r + 1] = rowTop[r] + rowHeights[r];
     }
 
     const table = document.createElement('table');
     table.className = 'xl-grid' + (showGrid ? ' show-grid' : '');
-
     const colgroup = document.createElement('colgroup');
-    const c0 = document.createElement('col');
-    c0.style.width = '42px';
-    colgroup.appendChild(c0);
+    const c0 = document.createElement('col'); c0.style.width = '42px'; colgroup.appendChild(c0);
     for (let c = 1; c <= colCount; c++) {
       if (colHidden[c]) continue;
-      const colEl = document.createElement('col');
-      colEl.style.width = colWidths[c] + 'px';
-      colgroup.appendChild(colEl);
+      const colEl = document.createElement('col'); colEl.style.width = colWidths[c] + 'px'; colgroup.appendChild(colEl);
     }
     table.appendChild(colgroup);
 
     const thead = document.createElement('thead');
     const hdrTr = document.createElement('tr');
-    const corner = document.createElement('th');
-    corner.className = 'xl-corner';
-    hdrTr.appendChild(corner);
+    const corner = document.createElement('th'); corner.className = 'xl-corner'; hdrTr.appendChild(corner);
     for (let c = 1; c <= colCount; c++) {
       if (colHidden[c]) continue;
       const th = document.createElement('th');
@@ -452,7 +456,6 @@
     }
     thead.appendChild(hdrTr);
     table.appendChild(thead);
-
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
     wrap.appendChild(table);
@@ -462,55 +465,31 @@
       if (row && row.hidden) return null;
       const tr = document.createElement('tr');
       tr.style.height = rowHeights[r] + 'px';
-
       const rTh = document.createElement('th');
-      rTh.className = 'xl-row-hdr';
-      rTh.id = 'row-hdr-' + r;
-      rTh.textContent = String(r);
-      if (r <= frozenRows) {
-        rTh.style.position = 'sticky';
-        rTh.style.top = rowTop[r] + 'px';
-        rTh.style.zIndex = '32';
-      }
+      rTh.className = 'xl-row-hdr'; rTh.id = 'row-hdr-' + r; rTh.textContent = String(r);
+      if (r <= frozenRows) { rTh.style.position = 'sticky'; rTh.style.top = rowTop[r] + 'px'; rTh.style.zIndex = '32'; }
       tr.appendChild(rTh);
 
       for (let c = 1; c <= colCount; c++) {
         if (colHidden[c]) continue;
         const key = r + ':' + c;
         if (mergeHidden.has(key)) continue;
-
         const cell = row.getCell(c);
         const td = document.createElement('td');
         const mInfo = mergeMaster.get(key);
-        if (mInfo) {
-          if (mInfo.rowSpan > 1) td.rowSpan = mInfo.rowSpan;
-          if (mInfo.colSpan > 1) td.colSpan = mInfo.colSpan;
-        }
+        if (mInfo) { if (mInfo.rowSpan > 1) td.rowSpan = mInfo.rowSpan; if (mInfo.colSpan > 1) td.colSpan = mInfo.colSpan; }
+        const isFrozenR = r <= frozenRows, isFrozenC = c <= frozenCols;
+        if (isFrozenR && isFrozenC) { td.classList.add('xl-frozen-both'); td.style.top = rowTop[r] + 'px'; td.style.left = colLeft[c] + 'px'; }
+        else if (isFrozenR) { td.classList.add('xl-frozen-row'); td.style.top = rowTop[r] + 'px'; }
+        else if (isFrozenC) { td.classList.add('xl-frozen-col'); td.style.left = colLeft[c] + 'px'; }
 
-        const isFrozenR = r <= frozenRows;
-        const isFrozenC = c <= frozenCols;
-        if (isFrozenR && isFrozenC) {
-          td.classList.add('xl-frozen-both');
-          td.style.top = rowTop[r] + 'px';
-          td.style.left = colLeft[c] + 'px';
-        } else if (isFrozenR) {
-          td.classList.add('xl-frozen-row');
-          td.style.top = rowTop[r] + 'px';
-        } else if (isFrozenC) {
-          td.classList.add('xl-frozen-col');
-          td.style.left = colLeft[c] + 'px';
-        }
-
-        const ref = colToLetter(c) + r;
-        td.dataset.ref = ref;
+        td.dataset.ref = colToLetter(c) + r;
         td.dataset.r = String(r);
         td.dataset.c = String(c);
-
         const disp = extractCellDisplay(cell);
         td.dataset.val = disp.text;
         if (disp.formula) td.dataset.formula = disp.formula;
 
-        // Font
         const font = cell.font || {};
         if (font.name) td.style.fontFamily = "'" + font.name.replace(/'/g, '') + "', 'Calibri', 'Carlito', sans-serif";
         if (font.size) td.style.fontSize = font.size + 'pt';
@@ -523,22 +502,19 @@
         const fColor = resolveColor(font.color);
         if (fColor) td.style.color = fColor;
 
-        // Fill
         const fill = cell.fill;
         let bgColor = null;
         if (fill) {
-          if (fill.type === 'pattern' && fill.pattern && fill.pattern !== 'none') {
-            bgColor = resolveColor(fill.fgColor) || resolveColor(fill.bgColor);
-          } else if (fill.type === 'gradient' && Array.isArray(fill.stops) && fill.stops.length >= 2) {
+          if (fill.type === 'pattern' && fill.pattern && fill.pattern !== 'none') bgColor = resolveColor(fill.fgColor) || resolveColor(fill.bgColor);
+          else if (fill.type === 'gradient' && Array.isArray(fill.stops) && fill.stops.length >= 2) {
             const cStart = resolveColor(fill.stops[0].color) || '#FFFFFF';
             const cEnd = resolveColor(fill.stops[fill.stops.length - 1].color) || '#FFFFFF';
-            td.style.backgroundImage = `linear-gradient(${fill.degree || 90}deg, ${cStart}, ${cEnd})`;
+            td.style.backgroundImage = 'linear-gradient(' + (fill.degree || 90) + 'deg, ' + cStart + ', ' + cEnd + ')';
           }
         }
         if (bgColor) td.style.backgroundColor = bgColor;
         else if (isFrozenR || isFrozenC) td.style.backgroundColor = '#FFFFFF';
 
-        // Borders (stitch outer borders for merged cells)
         const bTop = borderCss(cell.border && cell.border.top);
         const bLeft = borderCss(cell.border && cell.border.left);
         const brCell = mInfo ? ws.getRow(mInfo.endR).getCell(mInfo.endC) : cell;
@@ -549,34 +525,21 @@
         if (bBottom) td.style.borderBottom = bBottom;
         if (bRight) td.style.borderRight = bRight;
 
-        // Alignment
         const align = cell.alignment || {};
         if (align.horizontal) {
           const hMap = { left: 'left', center: 'center', right: 'right', justify: 'justify', centerContinuous: 'center', distributed: 'justify' };
           td.style.textAlign = hMap[align.horizontal] || 'left';
-        } else if (disp.isNum) {
-          td.style.textAlign = 'right';
-        } else if (disp.isBool) {
-          td.style.textAlign = 'center';
-        }
+        } else if (disp.isNum) td.style.textAlign = 'right';
+        else if (disp.isBool) td.style.textAlign = 'center';
         if (align.vertical) {
           const vMap = { top: 'top', middle: 'middle', bottom: 'bottom', distributed: 'middle', justify: 'middle' };
           td.style.verticalAlign = vMap[align.vertical] || 'bottom';
         }
-        if (align.wrapText || (disp.text && disp.text.includes('\n'))) {
-          td.style.whiteSpace = 'pre-wrap';
-          td.style.wordBreak = 'break-word';
-        } else {
-          td.style.whiteSpace = 'nowrap';
-        }
-        if (align.indent && align.indent > 0) {
-          td.style.paddingLeft = (5 + align.indent * 10) + 'px';
-        }
-        if (align.textRotation === 'vertical') {
-          td.style.writingMode = 'vertical-rl';
-        }
+        if (align.wrapText || (disp.text && disp.text.includes('\n'))) { td.style.whiteSpace = 'pre-wrap'; td.style.wordBreak = 'break-word'; }
+        else td.style.whiteSpace = 'nowrap';
+        if (align.indent && align.indent > 0) td.style.paddingLeft = (6 + align.indent * 10) + 'px';
+        if (align.textRotation === 'vertical') td.style.writingMode = 'vertical-rl';
 
-        // Content
         if (disp.rich) {
           for (const run of disp.rich) {
             const sp = document.createElement('span');
@@ -592,10 +555,7 @@
             td.appendChild(sp);
           }
         } else if (disp.href && /^https?:\/\//i.test(disp.href)) {
-          const a = document.createElement('a');
-          a.href = disp.href;
-          a.textContent = disp.text || disp.href;
-          td.appendChild(a);
+          const a = document.createElement('a'); a.href = disp.href; a.textContent = disp.text || disp.href; td.appendChild(a);
         } else {
           td.textContent = disp.text;
         }
@@ -604,8 +564,7 @@
       return tr;
     }
 
-    // Progressive chunked rendering for instant first paint
-    const CHUNK = 200;
+    const CHUNK = 180;
     let curR = 1;
     function pump() {
       if (token !== renderToken) return;
@@ -616,12 +575,12 @@
         if (tr) frag.appendChild(tr);
       }
       tbody.appendChild(frag);
+      if (curR === 1) statusEl.style.display = 'none';
       curR = end + 1;
-      if (curR <= rowCount) {
-        requestAnimationFrame(pump);
-      } else {
+      if (curR <= rowCount) requestAnimationFrame(pump);
+      else {
         renderEmbeddedImages(ws, colLeft, rowTop, colWidths, rowHeights);
-        if (currentQuery) applySearch(currentQuery);
+        if (currentQuery) applySearch(currentQuery, false);
       }
     }
     pump();
@@ -637,22 +596,19 @@
         const media = ejWorkbook.getImage(item.imageId);
         if (!media || !media.buffer) continue;
         const mime = media.extension === 'png' ? 'image/png' : (media.extension === 'gif' ? 'image/gif' : 'image/jpeg');
-        const blob = new Blob([media.buffer], { type: mime });
-        const url = URL.createObjectURL(blob);
-        const img = document.createElement('img');
-        img.src = url;
+        const url = URL.createObjectURL(new Blob([media.buffer], { type: mime }));
+        const img = document.createElement('img'); img.src = url;
         const tl = item.range && item.range.tl ? item.range.tl : { col: 0, row: 0 };
         const br = item.range && item.range.br ? item.range.br : null;
         const c1 = Math.max(1, Math.min(colLeft.length - 2, Math.floor(tl.col) + 1));
         const r1 = Math.max(1, Math.min(rowTop.length - 2, Math.floor(tl.row) + 1));
-        const leftPx = colLeft[c1] + Math.round((tl.col - Math.floor(tl.col)) * (colWidths[c1] || 84));
+        const leftPx = colLeft[c1] + Math.round((tl.col - Math.floor(tl.col)) * (colWidths[c1] || 86));
         const topPx = rowTop[r1] + Math.round((tl.row - Math.floor(tl.row)) * (rowHeights[r1] || 22));
-        img.style.left = leftPx + 'px';
-        img.style.top = topPx + 'px';
+        img.style.left = leftPx + 'px'; img.style.top = topPx + 'px';
         if (br) {
           const c2 = Math.max(1, Math.min(colLeft.length - 2, Math.floor(br.col) + 1));
           const r2 = Math.max(1, Math.min(rowTop.length - 2, Math.floor(br.row) + 1));
-          const rightPx = colLeft[c2] + Math.round((br.col - Math.floor(br.col)) * (colWidths[c2] || 84));
+          const rightPx = colLeft[c2] + Math.round((br.col - Math.floor(br.col)) * (colWidths[c2] || 86));
           const bottomPx = rowTop[r2] + Math.round((br.row - Math.floor(br.row)) * (rowHeights[r2] || 22));
           if (rightPx > leftPx) img.style.width = (rightPx - leftPx) + 'px';
           if (bottomPx > topPx) img.style.height = (bottomPx - topPx) + 'px';
@@ -676,7 +632,7 @@
 
     const name = sjWorkbook.SheetNames[sheetIdx];
     const ws = sjWorkbook.Sheets[name];
-    if (!ws) return;
+    if (!ws) { statusEl.style.display = 'none'; return; }
     const range = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
     const MAX_ROWS = 5000, MAX_COLS = 120;
     const rowCount = Math.min(range.e.r + 1, MAX_ROWS);
@@ -690,11 +646,7 @@
       const r2 = Math.min(mg.e.r + 1, rowCount), c2 = Math.min(mg.e.c + 1, colCount);
       if (r1 > rowCount || c1 > colCount) continue;
       mergeMaster.set(r1 + ':' + c1, { rowSpan: r2 - r1 + 1, colSpan: c2 - c1 + 1 });
-      for (let rr = r1; rr <= r2; rr++) {
-        for (let cc = c1; cc <= c2; cc++) {
-          if (rr !== r1 || cc !== c1) mergeHidden.add(rr + ':' + cc);
-        }
-      }
+      for (let rr = r1; rr <= r2; rr++) for (let cc = c1; cc <= c2; cc++) if (rr !== r1 || cc !== c1) mergeHidden.add(rr + ':' + cc);
     }
 
     const colsMeta = ws['!cols'] || [];
@@ -706,9 +658,7 @@
     for (let c = 1; c <= colCount; c++) {
       const cm = colsMeta[c - 1];
       const w = (cm && cm.wpx) ? cm.wpx : ((cm && cm.wch) ? Math.round(cm.wch * 7.6 + 12) : 96);
-      const colEl = document.createElement('col');
-      colEl.style.width = Math.max(32, Math.min(420, w)) + 'px';
-      colgroup.appendChild(colEl);
+      const colEl = document.createElement('col'); colEl.style.width = Math.max(32, Math.min(420, w)) + 'px'; colgroup.appendChild(colEl);
     }
     table.appendChild(colgroup);
 
@@ -716,11 +666,7 @@
     const hdrTr = document.createElement('tr');
     const corner = document.createElement('th'); corner.className = 'xl-corner'; hdrTr.appendChild(corner);
     for (let c = 1; c <= colCount; c++) {
-      const th = document.createElement('th');
-      th.className = 'xl-col-hdr';
-      th.id = 'col-hdr-' + c;
-      th.textContent = colToLetter(c);
-      hdrTr.appendChild(th);
+      const th = document.createElement('th'); th.className = 'xl-col-hdr'; th.id = 'col-hdr-' + c; th.textContent = colToLetter(c); hdrTr.appendChild(th);
     }
     thead.appendChild(hdrTr);
     table.appendChild(thead);
@@ -729,7 +675,7 @@
     wrap.appendChild(table);
 
     let curR = 1;
-    const CHUNK = 200;
+    const CHUNK = 180;
     function pump() {
       if (token !== renderToken) return;
       const frag = document.createDocumentFragment();
@@ -747,60 +693,66 @@
           const cell = ws[addr];
           const td = document.createElement('td');
           const mInfo = mergeMaster.get(key);
-          if (mInfo) {
-            if (mInfo.rowSpan > 1) td.rowSpan = mInfo.rowSpan;
-            if (mInfo.colSpan > 1) td.colSpan = mInfo.colSpan;
-          }
-          td.dataset.ref = addr;
-          td.dataset.r = String(r);
-          td.dataset.c = String(c);
+          if (mInfo) { if (mInfo.rowSpan > 1) td.rowSpan = mInfo.rowSpan; if (mInfo.colSpan > 1) td.colSpan = mInfo.colSpan; }
+          td.dataset.ref = addr; td.dataset.r = String(r); td.dataset.c = String(c);
           const txt = cell ? (cell.w !== undefined ? String(cell.w) : formatValueWithSsf(cell.v, cell.z)) : '';
           td.dataset.val = txt;
           if (cell && cell.f) td.dataset.formula = '=' + cell.f;
           if (cell && (cell.t === 'n' || cell.t === 'd')) td.style.textAlign = 'right';
           else if (cell && cell.t === 'b') td.style.textAlign = 'center';
-          if (r === 1 && (ext === 'csv' || ext === 'tsv' || ext === 'txt')) {
-            td.style.fontWeight = '700';
-            td.style.backgroundColor = '#F1F5F9';
-          }
+          if (r === 1 && (ext === 'csv' || ext === 'tsv' || ext === 'txt')) { td.style.fontWeight = '700'; td.style.backgroundColor = '#F1F5F9'; }
           if (cell && cell.l && cell.l.Target && /^https?:\/\//i.test(cell.l.Target)) {
-            const a = document.createElement('a');
-            a.href = cell.l.Target;
-            a.textContent = txt || cell.l.Target;
-            td.appendChild(a);
-          } else {
-            td.textContent = txt;
-          }
+            const a = document.createElement('a'); a.href = cell.l.Target; a.textContent = txt || cell.l.Target; td.appendChild(a);
+          } else td.textContent = txt;
           tr.appendChild(td);
         }
         frag.appendChild(tr);
       }
       tbody.appendChild(frag);
+      if (curR === 1) statusEl.style.display = 'none';
       curR = end + 1;
       if (curR <= rowCount) requestAnimationFrame(pump);
-      else if (currentQuery) applySearch(currentQuery);
+      else if (currentQuery) applySearch(currentQuery, false);
     }
     pump();
   }
 
-  window.excelSelectSheet = function(idx) {
+  function loadWithSheetJs(buf, isTextLike) {
+    if (typeof XLSX === 'undefined') throw new Error('SheetJS motoru yüklenemedi');
+    if (isTextLike) {
+      let text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('\uFFFD')) { try { text = new TextDecoder('windows-1254').decode(buf); } catch (_) {} }
+      sjWorkbook = XLSX.read(text, { type: 'string', raw: false });
+    } else {
+      sjWorkbook = XLSX.read(new Uint8Array(buf), { type: 'array', cellStyles: true, cellDates: true, cellFormula: true, cellNF: true });
+    }
+    mode = 'sheetjs';
+    sheetsMeta = (sjWorkbook.SheetNames || []).map(n => ({ name: n, color: '' }));
+  }
+
+  window.excelSelectSheet = function(idx, fromSearch) {
     if (idx < 0 || idx >= sheetsMeta.length) return;
     activeSheetIdx = idx;
-    window.scrollTo(0, 0);
-    if (mode === 'exceljs') renderExcelJsSheet(idx);
-    else renderSheetJsSheet(idx);
+    if (!fromSearch) window.scrollTo(0, 0);
+    if (mode === 'exceljs') {
+      try { renderExcelJsSheet(idx); }
+      catch (e) {
+        try {
+          loadWithSheetJs(rawBuffer, false);
+          notifySheets(sheetsMeta, Math.min(idx, sheetsMeta.length - 1));
+          renderSheetJsSheet(Math.min(idx, sheetsMeta.length - 1));
+        } catch (e2) { showFatal(e2.message || e.message); }
+      }
+    } else {
+      renderSheetJsSheet(idx);
+    }
   };
 
   wrap.addEventListener('click', (ev) => {
     const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
     if (a) {
       const href = (a.getAttribute('href') || '').trim();
-      if (/^https?:\/\//i.test(href)) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        console.log('EPDF_OPEN_URL:' + href);
-        return;
-      }
+      if (/^https?:\/\//i.test(href)) { ev.preventDefault(); ev.stopPropagation(); console.log('EPDF_OPEN_URL:' + href); return; }
     }
     const td = ev.target && ev.target.closest ? ev.target.closest('td[data-ref]') : null;
     if (td) selectCell(td);
@@ -812,9 +764,16 @@
       const resp = await fetch(fileUrl, { cache: 'no-store' });
       if (!resp.ok) throw new Error('Dosya okunamadı (HTTP ' + resp.status + ')');
       const buf = await resp.arrayBuffer();
+      rawBuffer = buf;
+      const u8 = new Uint8Array(buf);
+      const isZip = u8.length >= 4 && u8[0] === 0x50 && u8[1] === 0x4B && u8[2] === 0x03 && u8[3] === 0x04;
+      const isOle = u8.length >= 4 && u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0;
+      let headStr = '';
+      try { headStr = new TextDecoder('utf-8').decode(u8.slice(0, 128)).trim().toLowerCase(); } catch (_) {}
+      const isHtmlOrXml = !isZip && !isOle && (headStr.startsWith('<') || headStr.includes('<table') || headStr.includes('<html'));
+      const isCsv = !isZip && !isOle && !isHtmlOrXml && (ext === 'csv' || ext === 'tsv' || ext === 'txt');
 
-      const useExcelJs = (ext === 'xlsx' || ext === 'xlsm');
-      if (useExcelJs && typeof ExcelJS !== 'undefined') {
+      if (isZip && typeof ExcelJS !== 'undefined') {
         try {
           statusText.textContent = 'Stiller ve sayfalar yükleniyor...';
           await extractThemeAndMeta(buf);
@@ -827,42 +786,21 @@
               name: ws.name || 'Sayfa',
               color: resolveColor(ws.properties && ws.properties.tabColor) || ''
             }));
-          } else {
-            throw new Error('Boş çalışma kitabı');
-          }
-        } catch (e) {
-          mode = 'sheetjs';
+          } else { throw new Error('Boş çalışma kitabı'); }
+        } catch (_) {
+          statusText.textContent = 'Yedek motorla açılıyor...';
+          loadWithSheetJs(buf, false);
         }
       } else {
-        mode = 'sheetjs';
-      }
-
-      if (mode === 'sheetjs') {
         statusText.textContent = 'Tablo ayrıştırılıyor...';
-        if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
-          let text = new TextDecoder('utf-8').decode(buf);
-          if (text.includes('\uFFFD')) {
-            try { text = new TextDecoder('windows-1254').decode(buf); } catch (_) {}
-          }
-          sjWorkbook = XLSX.read(text, { type: 'string', raw: false });
-        } else {
-          sjWorkbook = XLSX.read(new Uint8Array(buf), { type: 'array', cellStyles: true, cellDates: true, cellFormula: true, cellNF: true });
-        }
-        sheetsMeta = (sjWorkbook.SheetNames || []).map(n => ({ name: n, color: '' }));
+        loadWithSheetJs(buf, isHtmlOrXml || isCsv);
       }
 
       if (!sheetsMeta.length) throw new Error('Bu Excel dosyasında sayfa bulunamadı.');
-      statusEl.style.display = 'none';
-      if (window.ExcelBridge && typeof window.ExcelBridge.onWorkbookLoaded === 'function') {
-        window.ExcelBridge.onWorkbookLoaded(JSON.stringify(sheetsMeta));
-      }
-      window.excelSelectSheet(0);
+      notifySheets(sheetsMeta, 0);
+      window.excelSelectSheet(0, false);
     } catch (err) {
-      statusEl.style.display = 'flex';
-      statusEl.innerHTML = '<div style="color:#B91C1C;padding:24px;text-align:center;">Excel dosyası açılamadı: ' + String(err && err.message ? err.message : err) + '</div>';
-      if (window.ExcelBridge && typeof window.ExcelBridge.onError === 'function') {
-        window.ExcelBridge.onError(String(err && err.message ? err.message : err));
-      }
+      showFatal(err && err.message ? err.message : err);
     }
   }
   init();
