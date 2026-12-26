@@ -307,130 +307,7 @@
     return -1;
   }
 
-  let virtualMatches = [];
-  function ensureRowsRenderedUpTo(targetRow) {
-    if (!gridState || !gridState.isReady) return;
-    const goal = Math.min(targetRow, Math.max(gridState.dataRows || 0, gridState.curRows));
-    while (gridState.curRows < goal) {
-      appendMoreRows(Math.min(500, goal - gridState.curRows));
-    }
-  }
-  function findMatchesInActiveSheet(qLower) {
-    const out = [];
-    if (mode === 'exceljs' && ejWorkbook) {
-      const ws = ejWorkbook.worksheets[activeSheetIdx];
-      if (!ws) return out;
-      ws.eachRow({ includeEmpty: false }, (row, rNum) => {
-        if (row.hidden) return;
-        row.eachCell({ includeEmpty: false }, (cell, cNum) => {
-          const d = extractCellDisplay(cell);
-          if (trLower(d.text).includes(qLower) || (qLower.startsWith('=') && trLower(d.formula).includes(qLower))) {
-            out.push({ r: rNum, c: cNum });
-          }
-        });
-      });
-    } else if (sjWorkbook) {
-      const ws = sjWorkbook.Sheets[sjWorkbook.SheetNames[activeSheetIdx]];
-      if (!ws) return out;
-      const rowsMeta = ws['!rows'] || [];
-      for (const k of Object.keys(ws)) {
-        if (k[0] === '!') continue;
-        const pos = XLSX.utils.decode_cell(k);
-        if (rowsMeta[pos.r] && rowsMeta[pos.r].hidden) continue;
-        const cell = ws[k];
-        const txt = cell ? (cell.w !== undefined ? String(cell.w) : String(cell.v !== undefined ? cell.v : '')) : '';
-        const fStr = (cell && cell.f) ? ('=' + cell.f) : '';
-        if (trLower(txt).includes(qLower) || (qLower.startsWith('=') && fStr && trLower(fStr).includes(qLower))) {
-          out.push({ r: pos.r + 1, c: pos.c + 1 });
-        }
-      }
-      out.sort((a, b) => a.r - b.r || a.c - b.c);
-    }
-    return out;
-  }
-  function focusVirtualMatch(idx) {
-    if (!virtualMatches.length) return;
-    if (selectedTd) selectedTd.classList.remove('xl-match-active');
-    wrap.querySelectorAll('td.xl-match-active').forEach(el => el.classList.remove('xl-match-active'));
-    matchIdx = (idx + virtualMatches.length) % virtualMatches.length;
-    const m = virtualMatches[matchIdx];
-    ensureRowsRenderedUpTo(m.r + 40);
-    const td = wrap.querySelector('td[data-r="' + m.r + '"][data-c="' + m.c + '"]');
-    if (td) {
-      td.classList.add('xl-match', 'xl-match-active');
-      td.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-      selectCell(td);
-    }
-    notifySearch(matchIdx + 1, virtualMatches.length);
-  }
-
-  function applySearch(q, allowCrossSheet) {
-    currentQuery = trLower((q || '').trim());
-    matchCells.forEach(td => td.classList.remove('xl-match', 'xl-match-active'));
-    wrap.querySelectorAll('td.xl-match, td.xl-match-active').forEach(td => td.classList.remove('xl-match', 'xl-match-active'));
-    matchCells = [];
-    virtualMatches = [];
-    matchIdx = -1;
-    if (!currentQuery) {
-      notifySearch(0, 0);
-      return;
-    }
-    if (gridState && gridState.isReady && gridState.curRows < (gridState.dataRows || 0)) {
-      virtualMatches = findMatchesInActiveSheet(currentQuery);
-      if (virtualMatches.length > 0) {
-        focusVirtualMatch(0);
-        return;
-      }
-    } else {
-      const tds = wrap.querySelectorAll('td[data-ref]');
-      for (let i = 0; i < tds.length; i++) {
-        const td = tds[i];
-        const txt = trLower(td.dataset.val || td.textContent || '');
-        const f = trLower(td.dataset.formula || '');
-        if (txt.includes(currentQuery) || (currentQuery.startsWith('=') && f && f.includes(currentQuery))) {
-          td.classList.add('xl-match');
-          matchCells.push(td);
-        }
-      }
-      if (matchCells.length > 0) {
-        matchIdx = 0;
-        matchCells[0].classList.add('xl-match-active');
-        matchCells[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-        selectCell(matchCells[0]);
-        notifySearch(1, matchCells.length);
-        return;
-      }
-    }
-    if (allowCrossSheet && sheetsMeta.length > 1) {
-      const otherIdx = findSheetWithQuery(currentQuery);
-      if (otherIdx >= 0) {
-        activeSheetIdx = otherIdx;
-        notifySheets(sheetsMeta, otherIdx);
-        window.excelSelectSheet(otherIdx, true);
-        return;
-      }
-      notifySearch(0, 0);
-    } else {
-      notifySearch(0, 0);
-    }
-  }
-
-  window.excelClearSelection = function() { if (selectedTd) { selectedTd.classList.remove('xl-selected'); selectedTd = null; } document.querySelectorAll('.xl-hdr-active').forEach(el => el.classList.remove('xl-hdr-active')); };
-  window.excelSearch = function(q) { applySearch(q, true); };
-  window.excelJumpMatch = function(delta) {
-    if (virtualMatches.length > 0) {
-      focusVirtualMatch(matchIdx + delta);
-      return;
-    }
-    if (!matchCells.length) return;
-    if (matchIdx >= 0 && matchCells[matchIdx]) matchCells[matchIdx].classList.remove('xl-match-active');
-    matchIdx = (matchIdx + delta + matchCells.length) % matchCells.length;
-    const td = matchCells[matchIdx];
-    td.classList.add('xl-match-active');
-    td.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-    selectCell(td);
-    notifySearch(matchIdx + 1, matchCells.length);
-  };
+  let virtualMatches = [];  let virtualMatchSet = new Set();  let _searchDebounceTimer = null;  let selectedCellKey = '';  function renderVirtualWindow(centerRow, force) {    if (!gridState || !gridState.isVirtual) return;    const total = gridState.totalRows || gridState.dataRows || 1;    const vRowH = gridState.vRowH || 24;    const clampedCenter = Math.max(1, Math.min(total, centerRow || 1));    const startR = Math.max(1, clampedCenter - 45);    const endR = Math.min(total, clampedCenter + 55);    if (!force && gridState.winStart && gridState.winEnd) {      if (startR >= gridState.winStart && endR <= gridState.winEnd) return;      if (Math.abs(startR - gridState.winStart) < 12 && Math.abs(endR - gridState.winEnd) < 12) return;    }    const colSpan = (gridState.colVisibleCount || gridState.curCols || 15) + 1;    const extraCols = Math.max(0, (gridState.curCols || 0) - (gridState.baseCols || gridState.curCols || 0));    const extraTds = extraCols > 0 ? '<td></td>'.repeat(extraCols) : '';    const emptyTds = '<td></td>'.repeat(gridState.colVisibleCount || gridState.curCols || 15);    const frag = document.createDocumentFragment();    const topH = (startR - 1) * vRowH;    if (topH > 0) {      const topTr = document.createElement('tr');      topTr.className = 'xl-v-spacer';      topTr.innerHTML = '<td colspan="' + colSpan + '" style="height:' + topH + 'px;padding:0;border:none;background:transparent;"></td>';      frag.appendChild(topTr);    }    const activeMatch = (virtualMatches.length > 0 && matchIdx >= 0) ? virtualMatches[matchIdx] : null;    const activeKey = activeMatch ? (activeMatch.r + ':' + activeMatch.c) : '';    for (let r = startR; r <= endR; r++) {      let tr = null;      if (gridState.buildRow && r <= (gridState.dataRows || 0)) {        tr = gridState.buildRow(r);        if (tr && extraTds) tr.insertAdjacentHTML('beforeend', extraTds);      } else {        tr = document.createElement('tr');        tr.style.height = vRowH + 'px';        tr.innerHTML = '<th class="xl-row-hdr" id="row-hdr-' + r + '">' + r + '</th>' + emptyTds;      }      if (tr) {        if (virtualMatchSet.size > 0 || selectedCellKey) {          const tds = tr.querySelectorAll('td[data-r]');          for (let i = 0; i < tds.length; i++) {            const td = tds[i];            const k = td.dataset.r + ':' + td.dataset.c;            if (virtualMatchSet.has(k)) td.classList.add('xl-match');            if (k === activeKey) td.classList.add('xl-match-active');            if (k === selectedCellKey) { td.classList.add('xl-selected'); selectedTd = td; }          }        }        frag.appendChild(tr);      }    }    const botH = Math.max(0, (total - endR) * vRowH);    if (botH > 0) {      const botTr = document.createElement('tr');      botTr.className = 'xl-v-spacer';      botTr.innerHTML = '<td colspan="' + colSpan + '" style="height:' + botH + 'px;padding:0;border:none;background:transparent;"></td>';      frag.appendChild(botTr);    }    gridState.tbody.replaceChildren(frag);    gridState.winStart = startR;    gridState.winEnd = endR;  }  function findMatchesInActiveSheet(qLower) {    const out = [];    const MAX_MATCHES = 10000;    const isFormulaQ = qLower.startsWith('=');    if (mode === 'exceljs' && ejWorkbook) {      const ws = ejWorkbook.worksheets[activeSheetIdx];      if (!ws) return out;      ws.eachRow({ includeEmpty: false }, (row, rNum) => {        if (out.length >= MAX_MATCHES || row.hidden) return;        row.eachCell({ includeEmpty: false }, (cell, cNum) => {          if (out.length >= MAX_MATCHES) return;          const v = cell.value;          if (v === null || v === undefined) return;          if (typeof v === 'string') {            if (!isFormulaQ && trLower(v).includes(qLower)) out.push({ r: rNum, c: cNum });          } else if (typeof v === 'number') {            if (!isFormulaQ && String(v).includes(qLower)) out.push({ r: rNum, c: cNum });          } else {            const d = extractCellDisplay(cell);            if (trLower(d.text).includes(qLower) || (isFormulaQ && trLower(d.formula).includes(qLower))) {              out.push({ r: rNum, c: cNum });            }          }        });      });    } else if (sjWorkbook) {      const ws = sjWorkbook.Sheets[sjWorkbook.SheetNames[activeSheetIdx]];      if (!ws) return out;      const rowsMeta = ws['!rows'] || [];      for (const k of Object.keys(ws)) {        if (out.length >= MAX_MATCHES) break;        if (k[0] === '!') continue;        const pos = XLSX.utils.decode_cell(k);        if (rowsMeta[pos.r] && rowsMeta[pos.r].hidden) continue;        const cell = ws[k];        const txt = cell ? (cell.w !== undefined ? String(cell.w) : String(cell.v !== undefined ? cell.v : '')) : '';        const fStr = (cell && cell.f) ? ('=' + cell.f) : '';        if (trLower(txt).includes(qLower) || (isFormulaQ && fStr && trLower(fStr).includes(qLower))) {          out.push({ r: pos.r + 1, c: pos.c + 1 });        }      }      out.sort((a, b) => a.r - b.r || a.c - b.c);    }    return out;  }  function focusVirtualMatch(idx) {    if (!virtualMatches.length) return;    wrap.querySelectorAll('td.xl-match-active').forEach(el => el.classList.remove('xl-match-active'));    matchIdx = (idx + virtualMatches.length) % virtualMatches.length;    const m = virtualMatches[matchIdx];    selectedCellKey = m.r + ':' + m.c;    if (gridState && gridState.isVirtual) {      renderVirtualWindow(m.r, true);      const vRowH = gridState.vRowH || 24;      const targetY = Math.max(0, (m.r - 1) * vRowH - Math.round(window.innerHeight * 0.35));      window.scrollTo(window.scrollX || 0, targetY);    }    const td = wrap.querySelector('td[data-r="' + m.r + '"][data-c="' + m.c + '"]');    if (td) {      td.classList.add('xl-match', 'xl-match-active');      td.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });      selectCell(td);    }    notifySearch(matchIdx + 1, virtualMatches.length);  }  function applySearch(q, allowCrossSheet) {    currentQuery = trLower((q || '').trim());    matchCells.forEach(td => td.classList.remove('xl-match', 'xl-match-active'));    wrap.querySelectorAll('td.xl-match, td.xl-match-active').forEach(td => td.classList.remove('xl-match', 'xl-match-active'));    matchCells = [];    virtualMatches = [];    virtualMatchSet = new Set();    matchIdx = -1;    if (!currentQuery) {      notifySearch(0, 0);      return;    }    if (gridState && gridState.isVirtual) {      virtualMatches = findMatchesInActiveSheet(currentQuery);      if (virtualMatches.length > 0) {        for (let i = 0; i < virtualMatches.length; i++) virtualMatchSet.add(virtualMatches[i].r + ':' + virtualMatches[i].c);        focusVirtualMatch(0);        return;      }    } else {      const tds = wrap.querySelectorAll('td[data-ref]');      for (let i = 0; i < tds.length; i++) {        const td = tds[i];        const txt = trLower(td.dataset.val || td.textContent || '');        const f = trLower(td.dataset.formula || '');        if (txt.includes(currentQuery) || (currentQuery.startsWith('=') && f && f.includes(currentQuery))) {          td.classList.add('xl-match');          matchCells.push(td);        }      }      if (matchCells.length > 0) {        matchIdx = 0;        matchCells[0].classList.add('xl-match-active');        matchCells[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });        selectCell(matchCells[0]);        notifySearch(1, matchCells.length);        return;      }    }    if (allowCrossSheet && sheetsMeta.length > 1) {      const otherIdx = findSheetWithQuery(currentQuery);      if (otherIdx >= 0) {        activeSheetIdx = otherIdx;        notifySheets(sheetsMeta, otherIdx);        window.excelSelectSheet(otherIdx, true);        return;      }      notifySearch(0, 0);    } else {      notifySearch(0, 0);    }  }  window.excelClearSelection = function() { selectedCellKey = ''; if (selectedTd) { selectedTd.classList.remove('xl-selected'); selectedTd = null; } document.querySelectorAll('.xl-hdr-active').forEach(el => el.classList.remove('xl-hdr-active')); };  window.excelSearch = function(q) {    if (_searchDebounceTimer) { clearTimeout(_searchDebounceTimer); _searchDebounceTimer = null; }    if (!q || !String(q).trim()) { applySearch('', false); return; }    _searchDebounceTimer = setTimeout(function() { _searchDebounceTimer = null; applySearch(q, true); }, 250);  };  window.excelJumpMatch = function(delta) {    if (virtualMatches.length > 0) {      focusVirtualMatch(matchIdx + delta);      return;    }    if (!matchCells.length) return;    if (matchIdx >= 0 && matchCells[matchIdx]) matchCells[matchIdx].classList.remove('xl-match-active');    matchIdx = (matchIdx + delta + matchCells.length) % matchCells.length;    const td = matchCells[matchIdx];    td.classList.add('xl-match-active');    td.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });    selectCell(td);    notifySearch(matchIdx + 1, matchCells.length);  };
 
   function renderExcelJsSheet(sheetIdx) {
     const token = ++renderToken;
@@ -456,7 +333,7 @@
 
     const dataRows = rawRows;
     const dataCols = rawCols;
-    const rowCount = Math.min(Math.max(dataRows + 40, 50), 300);
+    const isVirtual = dataRows > 500; const rowCount = isVirtual ? (dataRows + 40) : Math.max(dataRows + 40, 50);
     const colCount = Math.max(dataCols + 12, 15);
 
     const view = (ws.views && ws.views[0]) || {};
@@ -494,9 +371,9 @@
     }
 
     const defaultRowH = Math.round(((ws.properties && ws.properties.defaultRowHeight) || 15) * 1.45);
-    const rowHeights = new Array(rowCount + 1).fill(defaultRowH);
-    const rowTop = new Array(rowCount + 2).fill(24);
-    for (let r = 1; r <= rowCount; r++) {
+    const initHeightRows = isVirtual ? Math.min(dataRows, 100) : rowCount; const rowHeights = new Array(initHeightRows + 1).fill(defaultRowH);
+    const rowTop = new Array(initHeightRows + 2).fill(24);
+    for (let r = 1; r <= initHeightRows; r++) {
       const row = ws.getRow(r);
       if (row && row.hidden) rowHeights[r] = 0;
       else if (row && typeof row.height === 'number' && row.height > 0) rowHeights[r] = Math.max(18, Math.round(row.height * 1.38));
@@ -530,7 +407,7 @@
     table.appendChild(thead);
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
-    let totalTableW = 42, visColCount = 0; for (let c = 1; c <= colCount; c++) { if (!colHidden[c]) { totalTableW += colWidths[c]; visColCount++; } } table.style.width = totalTableW + 'px'; wrap.appendChild(table); gridState = { token, table, tableWidth: totalTableW, colgroup, hdrTr, tbody, curCols: colCount, baseCols: colCount, curRows: rowCount, dataRows, dataCols, rowH: defaultRowH, isReady: false, colVisibleCount: visColCount, buildRow: buildRowTr };
+    let totalTableW = 42, visColCount = 0; for (let c = 1; c <= colCount; c++) { if (!colHidden[c]) { totalTableW += colWidths[c]; visColCount++; } } table.style.width = totalTableW + 'px'; wrap.appendChild(table); gridState = { token, table, tableWidth: totalTableW, colgroup, hdrTr, tbody, curCols: colCount, baseCols: colCount, curRows: rowCount, dataRows, dataCols, rowH: defaultRowH, isReady: false, colVisibleCount: visColCount, buildRow: buildRowTr, isVirtual, totalRows: rowCount, vRowH: defaultRowH, winStart: 0, winEnd: 0 };
 
     function buildRowTr(r) {
       if (r > dataRows) {
@@ -664,7 +541,7 @@
         if (currentQuery) applySearch(currentQuery, false);
       }
     }
-    pump();
+    if (isVirtual) { gridState.isReady = true; renderVirtualWindow(1, true); statusEl.style.display = 'none'; if (currentQuery) applySearch(currentQuery, false); } else { pump(); }
   }
 
   function renderEmbeddedImages(ws, colLeft, rowTop, colWidths, rowHeights) {
@@ -717,7 +594,7 @@
     const range = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
     const dataRows = Math.max(range.e.r + 1, 1);
     const dataCols = Math.max(range.e.c + 1, 1);
-    const rowCount = Math.min(Math.max(dataRows + 40, 50), 300);
+    const isVirtual = dataRows > 500; const rowCount = isVirtual ? (dataRows + 40) : Math.max(dataRows + 40, 50);
     const colCount = Math.max(dataCols + 12, 15);
 
     const mergeMaster = new Map();
@@ -754,7 +631,7 @@
     table.appendChild(thead);
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
-    let totalTableW = 42; for (let c = 1; c <= colCount; c++) { const cm = colsMeta[c - 1]; const w = (cm && cm.wpx) ? cm.wpx : ((cm && cm.wch) ? Math.round(cm.wch * 7.6 + 12) : 96); totalTableW += Math.max(32, Math.min(420, w)); } table.style.width = totalTableW + 'px'; wrap.appendChild(table); gridState = { token, table, tableWidth: totalTableW, colgroup, hdrTr, tbody, curCols: colCount, baseCols: colCount, curRows: rowCount, dataRows, dataCols, rowH: 24, isReady: false, colVisibleCount: colCount, buildRow: buildSheetJsRow };
+    let totalTableW = 42; for (let c = 1; c <= colCount; c++) { const cm = colsMeta[c - 1]; const w = (cm && cm.wpx) ? cm.wpx : ((cm && cm.wch) ? Math.round(cm.wch * 7.6 + 12) : 96); totalTableW += Math.max(32, Math.min(420, w)); } table.style.width = totalTableW + 'px'; wrap.appendChild(table); gridState = { token, table, tableWidth: totalTableW, colgroup, hdrTr, tbody, curCols: colCount, baseCols: colCount, curRows: rowCount, dataRows, dataCols, rowH: 24, isReady: false, colVisibleCount: colCount, buildRow: buildSheetJsRow, isVirtual, totalRows: rowCount, vRowH: 24, winStart: 0, winEnd: 0 };
 
     function buildSheetJsRow(r) {
         if (r > dataRows) {
@@ -806,7 +683,7 @@
       if (curR <= rowCount) requestAnimationFrame(pump);
       else { if (gridState && gridState.token === token) gridState.isReady = true; if (currentQuery) applySearch(currentQuery, false); }
     }
-    pump();
+    if (isVirtual) { gridState.isReady = true; renderVirtualWindow(1, true); statusEl.style.display = 'none'; if (currentQuery) applySearch(currentQuery, false); } else { pump(); }
   }
 
   function loadWithSheetJs(buf, isTextLike) {
@@ -850,7 +727,7 @@
     if (td) { if (!td.dataset.ref) { const rHdr = td.parentElement && td.parentElement.firstElementChild; const r = rHdr ? (rHdr.textContent || '').trim() : ''; const c = td.cellIndex; if (r && c > 0) { td.dataset.r = r; td.dataset.c = String(c); td.dataset.ref = colToLetter(c) + r; td.dataset.val = ''; } } selectCell(td); }
   });
 
-  function appendMoreRows(count) { if (!gridState || !gridState.isReady) return; const maxRowsLimit = Math.max(50000, (gridState.dataRows || 0) + 500); if (gridState.curRows >= maxRowsLimit) return; count = count || (gridState.curRows < (gridState.dataRows || 0) ? 150 : 60); const { tbody, curRows, colVisibleCount, rowH, dataRows, buildRow } = gridState; const add = Math.min(count, maxRowsLimit - curRows); if (add <= 0) return; const extraCols = Math.max(0, (gridState.curCols || 0) - (gridState.baseCols || gridState.curCols || 0)); const extraTds = extraCols > 0 ? '<td></td>'.repeat(extraCols) : ''; const emptyTds = '<td></td>'.repeat(colVisibleCount); const frag = document.createDocumentFragment(); for (let i = 1; i <= add; i++) { const r = curRows + i; let tr = null; if (buildRow && r <= (dataRows || 0)) { tr = buildRow(r); if (tr && extraTds) tr.insertAdjacentHTML('beforeend', extraTds); } else { tr = document.createElement('tr'); tr.style.height = rowH + 'px'; tr.innerHTML = '<th class="xl-row-hdr" id="row-hdr-' + r + '">' + r + '</th>' + emptyTds; } if (tr) frag.appendChild(tr); } tbody.appendChild(frag); gridState.curRows += add; } function appendMoreCols(count) { if (!gridState || !gridState.isReady) return; const maxColsLimit = Math.max(300, (gridState.dataCols || 0) + 100); if (gridState.curCols >= maxColsLimit) return; count = count || 15; const { colgroup, hdrTr, tbody, curCols } = gridState; const add = Math.min(count, maxColsLimit - curCols); if (add <= 0) return; for (let i = 1; i <= add; i++) { const c = curCols + i; const colEl = document.createElement('col'); colEl.style.width = '86px'; colgroup.appendChild(colEl); const th = document.createElement('th'); th.className = 'xl-col-hdr'; th.id = 'col-hdr-' + c; th.textContent = colToLetter(c); hdrTr.appendChild(th); } const emptyTds = '<td></td>'.repeat(add); const rows = tbody.rows; for (let r = 0; r < rows.length; r++) { rows[r].insertAdjacentHTML('beforeend', emptyTds); } gridState.curCols += add; gridState.colVisibleCount += add; gridState.tableWidth += add * 86; gridState.table.style.width = gridState.tableWidth + 'px'; } let _scrollRaf = false; window.addEventListener('scroll', () => { if (_scrollRaf) return; _scrollRaf = true; requestAnimationFrame(() => { _scrollRaf = false; if (!gridState || !gridState.isReady) return; const doc = document.documentElement; const sy = window.scrollY || window.pageYOffset || doc.scrollTop || 0; const sx = window.scrollX || window.pageXOffset || doc.scrollLeft || 0; const sh = Math.max(doc.scrollHeight, document.body.scrollHeight); const sw = Math.max(doc.scrollWidth, document.body.scrollWidth); const nearBottom = sy > 30 && (sy + window.innerHeight) >= (sh - 600); const nearRight = sx > 30 && (sx + window.innerWidth) >= (sw - 350); if (nearBottom) appendMoreRows(gridState.curRows < (gridState.dataRows || 0) ? 150 : 60); if (nearRight) appendMoreCols(15); }); }, { passive: true }); async function init() {
+  function appendMoreRows(count) { if (!gridState || !gridState.isReady) return; if (gridState.isVirtual) { gridState.totalRows += (count || 60); gridState.curRows = gridState.totalRows; const sy = window.scrollY || window.pageYOffset || 0; renderVirtualWindow(Math.floor((sy + window.innerHeight * 0.5) / (gridState.vRowH || 24)) + 1, true); return; } const maxRowsLimit = Math.max(50000, (gridState.dataRows || 0) + 500); if (gridState.curRows >= maxRowsLimit) return; count = count || (gridState.curRows < (gridState.dataRows || 0) ? 150 : 60); const { tbody, curRows, colVisibleCount, rowH, dataRows, buildRow } = gridState; const add = Math.min(count, maxRowsLimit - curRows); if (add <= 0) return; const extraCols = Math.max(0, (gridState.curCols || 0) - (gridState.baseCols || gridState.curCols || 0)); const extraTds = extraCols > 0 ? '<td></td>'.repeat(extraCols) : ''; const emptyTds = '<td></td>'.repeat(colVisibleCount); const frag = document.createDocumentFragment(); for (let i = 1; i <= add; i++) { const r = curRows + i; let tr = null; if (buildRow && r <= (dataRows || 0)) { tr = buildRow(r); if (tr && extraTds) tr.insertAdjacentHTML('beforeend', extraTds); } else { tr = document.createElement('tr'); tr.style.height = rowH + 'px'; tr.innerHTML = '<th class="xl-row-hdr" id="row-hdr-' + r + '">' + r + '</th>' + emptyTds; } if (tr) frag.appendChild(tr); } tbody.appendChild(frag); gridState.curRows += add; } function appendMoreCols(count) { if (!gridState || !gridState.isReady) return; const maxColsLimit = Math.max(300, (gridState.dataCols || 0) + 100); if (gridState.curCols >= maxColsLimit) return; count = count || 15; const { colgroup, hdrTr, tbody, curCols } = gridState; const add = Math.min(count, maxColsLimit - curCols); if (add <= 0) return; for (let i = 1; i <= add; i++) { const c = curCols + i; const colEl = document.createElement('col'); colEl.style.width = '86px'; colgroup.appendChild(colEl); const th = document.createElement('th'); th.className = 'xl-col-hdr'; th.id = 'col-hdr-' + c; th.textContent = colToLetter(c); hdrTr.appendChild(th); } const emptyTds = '<td></td>'.repeat(add); const rows = tbody.rows; for (let r = 0; r < rows.length; r++) { rows[r].insertAdjacentHTML('beforeend', emptyTds); } gridState.curCols += add; gridState.colVisibleCount += add; gridState.tableWidth += add * 86; gridState.table.style.width = gridState.tableWidth + 'px'; if (gridState.isVirtual) renderVirtualWindow(Math.floor(((window.scrollY || 0) + window.innerHeight * 0.5) / (gridState.vRowH || 24)) + 1, true); } let _scrollRaf = false; window.addEventListener('scroll', () => { if (_scrollRaf) return; _scrollRaf = true; requestAnimationFrame(() => { _scrollRaf = false; if (!gridState || !gridState.isReady) return; const doc = document.documentElement; const sy = window.scrollY || window.pageYOffset || doc.scrollTop || 0; const sx = window.scrollX || window.pageXOffset || doc.scrollLeft || 0; const sh = Math.max(doc.scrollHeight, document.body.scrollHeight); const sw = Math.max(doc.scrollWidth, document.body.scrollWidth); if (gridState.isVirtual) { const centerR = Math.floor((sy + window.innerHeight * 0.5) / (gridState.vRowH || 24)) + 1; renderVirtualWindow(centerR, false); } const nearBottom = sy > 30 && (sy + window.innerHeight) >= (sh - 600); const nearRight = sx > 30 && (sx + window.innerWidth) >= (sw - 350); if (nearBottom) appendMoreRows(gridState.curRows < (gridState.dataRows || 0) ? 150 : 60); if (nearRight) appendMoreCols(15); }); }, { passive: true }); async function init() {
     try {
       statusText.textContent = 'Excel dosyası okunuyor...';
       const buf = window.__xlBufP ? await window.__xlBufP : await (await fetch(fileUrl, { cache: 'no-store' })).arrayBuffer();
